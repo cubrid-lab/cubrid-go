@@ -14,6 +14,45 @@ Use this repository's own versioned `docs/releases/vX.Y.Z.md` descriptions as th
 
 The read-only CI gate checks Markdown structure, summaries, obvious duplicates, raw generated bullets and links. It cannot prove factual correctness, semantics, author identity or GitHub body equality; review these manually against the tagged code and release history.
 
-The current `sync-release-notes.yml` has **separate write privileges**. Do not assume passing this quality check grants permission to edit older GitHub Release bodies. Before any historical public-body sync, separately review the exact canonical note, back up the current remote body, check remote concurrency, update **body only** with explicit approval, and verify it by a fresh GitHub API read. Retain tag, published date, title, draft/prerelease status, assets and registry artifacts. This PR does not dispatch or change the existing publishing workflow.
+Historical release-note checks on push and manual dispatch validate the source with read-only permissions. Publication is a separate maintainer action.
+
+### Correct an existing public body
+
+Use a maintainer account already authorized to edit releases. Obtain independent approval for the exact reviewed main commit, tag, replacement body and SHA-256 digest of the reviewed current public body. Arrange exclusive editing of that release with other maintainers and automation for the whole procedure. Stop if exclusivity, approval or a durable backup is unavailable.
+
+For one tag, run the following in Bash. Set `tag` to the approved tag, `source_commit` to the approved full SHA on main `expected_body_sha256` to that independently reviewed current-body digest, and `backup_dir` to a new, durable directory for this operation. Retain its contents with the change record.
+
+```bash
+set -euo pipefail
+repo=cubrid-lab/cubrid-go
+: "${tag:?}" "${source_commit:?}" "${expected_body_sha256:?}" "${backup_dir:?}"
+[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+[[ "$source_commit" =~ ^[0-9a-f]{40}$ ]]
+mkdir -m 700 "$backup_dir"
+git fetch origin main
+git merge-base --is-ancestor "$source_commit" origin/main
+note="docs/releases/$tag.md"
+git show "$source_commit:$note" > "$backup_dir/reviewed.md"
+git diff --exit-code "$source_commit" origin/main -- "$note"
+gh api "repos/$repo/releases/tags/$tag" > "$backup_dir/before.json"
+jq -e --arg tag "$tag" '.tag_name == $tag and (.draft | not)' "$backup_dir/before.json" >/dev/null
+reviewed_digest=$(jq -j '.body // ""' "$backup_dir/before.json" | sha256sum | cut -d' ' -f1)
+[[ "$reviewed_digest" == "$expected_body_sha256" ]]
+id=$(jq -er '.id' "$backup_dir/before.json")
+url="repos/$repo/releases/$id"
+fields='{id,tag_name,name,target_commitish,draft,prerelease,created_at,published_at,assets:[.assets[]|{id,name,size,digest}]}'
+gh api "$url" > "$backup_dir/current.json"
+jq -S "$fields + {body,updated_at}" "$backup_dir/before.json" > "$backup_dir/baseline.json"
+jq -S "$fields + {body,updated_at}" "$backup_dir/current.json" | diff - "$backup_dir/baseline.json"
+if ! jq -e --rawfile body "$backup_dir/reviewed.md" '.body == $body' "$backup_dir/current.json" >/dev/null; then
+  jq -n --rawfile body "$backup_dir/reviewed.md" '{body:$body}' |
+    gh api --method PATCH "$url" --input - > "$backup_dir/reply.json"
+fi
+gh api "$url" > "$backup_dir/after.json"
+jq -e --rawfile body "$backup_dir/reviewed.md" '.body == $body' "$backup_dir/after.json" >/dev/null
+diff <(jq -S "$fields" "$backup_dir/before.json") <(jq -S "$fields" "$backup_dir/after.json")
+```
+
+If the write or readback is interrupted, inspect the live release before any retry. Keep the backup and investigate any mismatch with the maintainer. Avoid an automatic rollback which could overwrite another editor's changes.
 
 Tracked in #80.
