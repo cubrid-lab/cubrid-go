@@ -19,7 +19,7 @@ vet:
 
 # Run golangci-lint (if installed)
 lint: vet
-	@which golangci-lint > /dev/null 2>&1 && golangci-lint run || echo "golangci-lint not installed, skipping"
+	@if command -v golangci-lint >/dev/null 2>&1; then golangci-lint run; else echo "golangci-lint not installed, skipping"; fi
 
 # Format code
 fmt:
@@ -34,7 +34,7 @@ check: fmt vet test
 
 # Security scan
 security:
-	@which govulncheck > /dev/null 2>&1 && govulncheck ./... || echo "govulncheck not installed, skipping"
+	@if command -v govulncheck >/dev/null 2>&1; then govulncheck ./...; else echo "govulncheck not installed, skipping"; fi
 
 # Full check (all quality gates)
 check-all: fmt vet lint security test
