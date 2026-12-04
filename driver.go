@@ -95,6 +95,9 @@ func parseDSN(dsn string) (*config, error) {
 		if err != nil {
 			return nil, fmt.Errorf("cubrid: invalid port %q: %w", portStr, err)
 		}
+		if p < 1 || p > 65535 {
+			return nil, fmt.Errorf("cubrid: invalid port %q: must be between 1 and 65535", portStr)
+		}
 		cfg.port = p
 	}
 
