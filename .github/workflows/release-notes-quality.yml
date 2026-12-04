@@ -7,6 +7,8 @@ on:
       - "docs/RELEASE_NOTES_QUALITY.md"
       - "scripts/release_notes_quality.py"
       - "scripts/test_release_notes_quality.py"
+      - "scripts/reconcile_historical_release_bodies.py"
+      - "scripts/test_reconcile_historical_release_bodies.py"
       - ".github/workflows/release-notes-quality.yml"
   workflow_dispatch:
 
@@ -23,5 +25,7 @@ jobs:
           persist-credentials: false
       - name: Run offline regression fixtures
         run: python3 -m unittest discover -s scripts -p test_release_notes_quality.py -v
+      - name: Run historical body-repair guard tests (GitHub API mocked)
+        run: python3 -m unittest discover -s scripts -p test_reconcile_historical_release_bodies.py -v
       - name: Validate versioned release descriptions
         run: python3 scripts/release_notes_quality.py
