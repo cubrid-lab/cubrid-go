@@ -3,6 +3,7 @@ package cubrid
 import (
 	"database/sql/driver"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -130,6 +131,7 @@ func FormatValue(v driver.Value) (string, error) {
 }
 
 // FormatValueWithMode is FormatValue with an explicit string-escaping mode.
+// NaN and infinities cannot be represented as numeric SQL literals.
 func FormatValueWithMode(v driver.Value, mode StringEscapeMode) (string, error) {
 	if v == nil {
 		return "NULL", nil
@@ -143,6 +145,10 @@ func FormatValueWithMode(v driver.Value, mode StringEscapeMode) (string, error) 
 	case int64:
 		return strconv.FormatInt(val, 10), nil
 	case float64:
+		if math.IsNaN(val) || math.IsInf(val, 0) {
+			return "", &ProgrammingError{CubridError{Code: -1,
+				Message: "non-finite float64 parameters (NaN or infinity) are not supported"}}
+		}
 		return strconv.FormatFloat(val, 'g', -1, 64), nil
 	case string:
 		escaped, err := escapeString(val, mode)

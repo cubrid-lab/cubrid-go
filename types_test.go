@@ -2,6 +2,9 @@ package cubrid
 
 import (
 	"database/sql/driver"
+	"errors"
+	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -95,5 +98,51 @@ func TestFormatValueNormalizesTimeToUTC(t *testing.T) {
 	want := "DATETIME'2024-01-15 00:30:00.123'"
 	if got != want {
 		t.Fatalf("unexpected DATETIME literal\nwant: %s\n got: %s", want, got)
+	}
+}
+
+func TestFormatValueRejectsNonFiniteFloats(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value float64
+	}{
+		{"NaN", math.NaN()},
+		{"positive infinity", math.Inf(1)},
+		{"negative infinity", math.Inf(-1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := FormatValue(tc.value)
+			var argumentError *ProgrammingError
+			if got != "" || !errors.As(err, &argumentError) ||
+				!strings.Contains(argumentError.Message, "non-finite float64") {
+				t.Fatalf("got (%q, %v), want no SQL literal and an explanatory ProgrammingError", got, err)
+			}
+		})
+	}
+}
+
+func TestFormatValuePreservesFiniteFloats(t *testing.T) {
+	for _, tc := range []struct {
+		value float64
+		want  string
+	}{
+		{3.25, "3.25"},
+		{math.Copysign(0, -1), "-0"},
+		{1e-200, "1e-200"},
+		{1e200, "1e+200"},
+	} {
+		got, err := FormatValue(tc.value)
+		if err != nil || got != tc.want {
+			t.Errorf("FormatValue(%g) = (%q, %v), want (%q, nil)", tc.value, got, err, tc.want)
+		}
+	}
+}
+
+func TestInterpolateArgsDoesNotReturnPartialSQLForNonFiniteFloat(t *testing.T) {
+	sql := "INSERT INTO t (id, value) VALUES (?, ?)"
+	got, err := InterpolateArgs(sql, []driver.Value{int64(1), math.Inf(1)})
+	var argumentError *ProgrammingError
+	if got != "" || !errors.As(err, &argumentError) {
+		t.Fatalf("got (%q, %v), want no SQL and a ProgrammingError", got, err)
 	}
 }
