@@ -12,6 +12,10 @@ Apply the same outcome rules to human-authored and AI-assisted PRs. Review the a
 
 This section standardizes review **outcomes**, not branch protection, required reviewer counts, contributor reservations, release cadence or project-specific safety gates.
 
+## Organization PR review standard
+
+This repository follows the CUBRID Lab [PR review standard](https://github.com/cubrid-lab/.github/blob/main/docs/PR_REVIEW_STANDARD.md): check the automated review results (CodeRabbit, Greptile, CodeQL) and reply to every review comment, including late ones, before merging; get an independent (agent or human) review for library code, public API, CI/publish workflows and release notes; the author does not approve their own PR. Stricter rules in this repository still apply.
+
 ## Issue and pull request guidance (cubrid-go)
 
 See [the local contributor guide](CONTRIBUTING.md). Issues use a simple type-only title (`feat: ...`, `bug: ...`, `docs: ...`) without required module names. Describe the problem or goal, relevant evidence, and a verifiable outcome; keep implementation details provisional. Triage owns validity, duplicates, scope, priority and size. Pull requests and commits use the existing Conventional Commits/CI requirements and document actual changes and checks. The squash-merged PR title drives the Release Please version bump and `CHANGELOG.md`, so do not edit `CHANGELOG.md` in a PR; see [the release process](docs/RELEASE_PROCESS.md). Do not include internal agent instructions or personal comments in public issue prose.
