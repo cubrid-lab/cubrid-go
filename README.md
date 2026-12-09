@@ -262,6 +262,9 @@ Measure under production-like load and adjust from there. If requests begin queu
 
 #### String escaping and `no_backslash_escapes`
 
+Float parameters must be finite. NaN and infinities return a client-side
+`*cubrid.ProgrammingError` rather than producing a SQL literal.
+
 String parameters are interpolated as SQL string literals, so they must be
 escaped according to the server's `no_backslash_escapes` system parameter. The
 driver negotiates this once per physical connection (on the first parameterized
