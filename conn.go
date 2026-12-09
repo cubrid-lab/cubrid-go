@@ -38,7 +38,7 @@ type conn struct {
 	// physical connection. It starts unknown and is resolved on first
 	// parameterized execution via ensureStringEscapeModeLocked. It is reset to
 	// unknown on every (re)connect. All access is guarded by mu.
-	stringEscapeMode StringEscapeMode
+	stringEscapeMode stringEscapeMode
 	// reqCtx and reqDeadline hold the context and deadline of the running
 	// context-aware call (QueryContext, ExecContext, PrepareContext,
 	// stmt.ExecContext/QueryContext, BeginTx, Ping) (set by applyContextDeadline,
@@ -810,7 +810,7 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []driver.Nam
 		if err = c.ensureStringEscapeModeLocked(); err != nil {
 			return nil, err
 		}
-		interpolatedSQL, err = InterpolateArgsWithMode(query, values, c.stringEscapeMode)
+		interpolatedSQL, err = interpolateArgsWithMode(query, values, c.stringEscapeMode)
 		if err != nil {
 			return nil, err
 		}
@@ -873,7 +873,7 @@ func (c *conn) ExecContext(ctx context.Context, query string, args []driver.Name
 		if err = c.ensureStringEscapeModeLocked(); err != nil {
 			return nil, err
 		}
-		interpolatedSQL, err = InterpolateArgsWithMode(query, values, c.stringEscapeMode)
+		interpolatedSQL, err = interpolateArgsWithMode(query, values, c.stringEscapeMode)
 		if err != nil {
 			return nil, err
 		}
