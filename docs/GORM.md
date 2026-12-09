@@ -325,6 +325,8 @@ if err := tx.Create(&User{Username: "eve"}).Error; err != nil {
 tx.Commit()
 ```
 
+Passing `*sql.TxOptions` to `db.Transaction` or `db.Begin` with `ReadOnly: true` or a non-default `Isolation` returns an error: the driver does not support isolation levels or read-only transactions yet ([#106](https://github.com/cubrid-lab/cubrid-go/issues/106)). Without options, transactions run at the session's isolation level.
+
 ---
 
 ## Querying
