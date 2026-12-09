@@ -32,9 +32,9 @@ const (
 
 // InterpolateArgs replaces `?` placeholders with formatted argument literals
 // using literal-backslash (ANSI-SQL) escaping, the CUBRID default. It is kept
-// for conn-less callers such as the GORM dialector's Explain method, which
-// produce debug output rather than executed SQL. Actual query execution
-// escapes strings for the connection's negotiated no_backslash_escapes mode.
+// for callers without a connection that need debug or log output rather than
+// executed SQL. Actual query execution escapes strings for the connection's
+// negotiated no_backslash_escapes mode.
 func InterpolateArgs(sql string, args []driver.Value) (string, error) {
 	return interpolateArgsWithMode(sql, args, stringEscapeModeLiteralBackslash)
 }
@@ -124,8 +124,8 @@ func findBindPlaceholders(sql string) []int {
 }
 
 // FormatValue converts a driver.Value to a CUBRID SQL literal string using
-// literal-backslash (ANSI-SQL) escaping, the CUBRID default. Kept for conn-less
-// callers such as the GORM dialector's Explain method.
+// literal-backslash (ANSI-SQL) escaping, the CUBRID default. Kept for callers
+// without a connection that need debug or log output.
 func FormatValue(v driver.Value) (string, error) {
 	return formatValueWithMode(v, stringEscapeModeLiteralBackslash)
 }
