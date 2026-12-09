@@ -110,14 +110,18 @@ func parseDSN(dsn string) (*config, error) {
 
 	q := u.Query()
 	if v := q.Get("autocommit"); v != "" {
-		if b, err := strconv.ParseBool(v); err == nil {
-			cfg.autoCommit = b
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("cubrid: invalid autocommit %q: %w", v, err)
 		}
+		cfg.autoCommit = b
 	}
 	if v := q.Get("timeout"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil {
-			cfg.timeout = d
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return nil, fmt.Errorf("cubrid: invalid timeout %q: %w", v, err)
 		}
+		cfg.timeout = d
 	}
 
 	if cfg.database == "" {
