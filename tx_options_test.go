@@ -10,7 +10,9 @@ import (
 	"time"
 )
 
-// writeRecordingConn records whether anything was written to the socket.
+// writeRecordingConn records whether anything was written to the socket. It
+// supports only Read, Write, Close and the deadline methods; the embedded nil
+// net.Conn panics on anything else.
 type writeRecordingConn struct {
 	net.Conn
 	writes int
@@ -44,6 +46,8 @@ func TestBeginTxRejectsUnsupportedOptions(t *testing.T) {
 	}{
 		{"read only", driver.TxOptions{ReadOnly: true}, "read-only transactions"},
 		{"level and read only", driver.TxOptions{Isolation: driver.IsolationLevel(sql.LevelSerializable), ReadOnly: true}, "non-default isolation level"},
+		{"out of range level", driver.TxOptions{Isolation: driver.IsolationLevel(99)}, "non-default isolation level"},
+		{"negative level", driver.TxOptions{Isolation: driver.IsolationLevel(-1)}, "non-default isolation level"},
 	}
 	for _, l := range levels {
 		cases = append(cases, struct {
@@ -111,9 +115,12 @@ func TestDBBeginTxRejectsUnsupportedOptions(t *testing.T) {
 		!strings.Contains(err.Error(), "non-default isolation level") {
 		t.Fatalf("Serializable: got %v", err)
 	}
-	if _, err := db.BeginTx(ctx, nil); err != nil {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
 		t.Fatalf("default BeginTx after rejections: %v", err)
 	}
+	// The fake socket has no reply, so END_TRAN fails; only the cleanup matters.
+	_ = tx.Rollback()
 }
 
 // fixedConnector hands out one prepared driver connection.
