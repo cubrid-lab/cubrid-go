@@ -307,3 +307,33 @@ Do not configure or depend on GitHub Projects/boards. Priority measures impact,
 and size estimates effort; neither represents work-in-progress.
 This guidance introduces no new automated merge gate and does not supersede
 this repository's design, testing, security, or release requirements.
+
+## Temporary scripts and one-off tooling
+
+Prefer commands run from a clean checkout or an external temporary directory for a one-off
+migration, repair, investigation or debug task. Add a script, workflow or debug helper to the
+repository only when the operation must be repeated, reviewed, audited or tested. Stable release
+tooling, compatibility paths, reproducible tests and supported diagnostic utilities are not
+temporary merely because they are used infrequently.
+
+Every temporary addition must state these facts in its adjacent documentation or in the PR that
+introduces it:
+
+- its purpose and the local issue that motivates it;
+- its owner;
+- the event that triggers completion or review, such as a migration deadline or the end of a
+  release-repair window;
+- the condition for removing it and the permanent evidence to retain, such as a migration record,
+  test result or corrected release notes.
+
+Before merging a temporary addition, reviewers should check that its scope and expiry event are
+explicit and that it does not add scheduled work or a required CI job unless the risk justifies
+it. At the review event, the owner records a bounded retain-or-remove decision in the local
+cleanup issue (#66). Before removal, check callers, tests, build and CI references, published
+artifacts and Go `database/sql`/module compatibility. Do not remove evidence needed to audit a
+published release or a data migration.
+
+The guarded historical Release body repair tool is a current example:
+[its procedure](docs/HISTORICAL_RELEASE_BODY_REPAIRS.md) records the owner, reason, review event,
+evidence and cleanup decision. Its offline tests and the reviewed `docs/releases/` notes remain
+useful after the one-time repairs finish, even if the apply script itself is later removed.

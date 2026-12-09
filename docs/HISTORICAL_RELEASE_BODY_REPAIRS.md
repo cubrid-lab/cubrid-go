@@ -7,6 +7,14 @@ a tag, title, publication date, draft/prerelease status, Latest designation or
 attached asset. No GitHub Actions workflow runs it; CI only runs its offline
 tests with read-only permissions.
 
+**Temporary tooling record:** the repository maintainers own this repair helper, with #119 and
+#124 providing the local review history. Review it after the affected historical Release bodies
+have been reconciled, or when a further repair is requested, and record the retain-or-remove
+decision in #66. Keep the reviewed `docs/releases/` notes, their attribution evidence and the
+offline guard tests that protect current release-note quality. Before removing the apply mode,
+check its callers, the read-only CI test, published Releases and the Go module contract; removing
+the helper must not rewrite tags, assets or public Release history.
+
 The canonical body is the reviewed `docs/releases/vX.Y.Z.md` file, byte for
 byte. The tool refuses a file that fails `scripts/release_notes_quality.py`.
 
