@@ -26,14 +26,13 @@ The curated release note is [docs/releases/v0.3.0.md](docs/releases/v0.3.0.md).
   grep -rl --null 'github.com/cubrid-labs/cubrid-go' --include='*.go' . \
     | xargs -0 -r sed -i 's#github.com/cubrid-labs/cubrid-go#github.com/cubrid-lab/cubrid-go#g'
   go mod tidy
+  grep -rn 'cubrid-labs/cubrid-go' --include='*.go' --include=go.mod .
   ```
 
   `go mod tidy` drops the old `github.com/cubrid-labs/cubrid-go` requirement
   once no file imports it. On macOS use `sed -i ''`. Update any `replace`
   directive for the old path by hand, and run `go mod vendor` again if you
-  vendor dependencies. Afterwards
-  `grep -rn 'cubrid-labs/cubrid-go' --include='*.go' --include=go.mod .` must
-  print nothing. Do not import both paths in one
+  vendor dependencies. The last command must print nothing. Do not import both paths in one
   program: each path registers the `cubrid` driver name, and `database/sql`
   panics on the second registration.
 - **Malformed DSN options are now errors.** A nonempty `autocommit` or
@@ -65,7 +64,7 @@ The curated release note is [docs/releases/v0.3.0.md](docs/releases/v0.3.0.md).
   timed out after it was sent returns the context's error with the same
   uncertainty. Only a request of which nothing was sent returns
   `driver.ErrBadConn`, which `database/sql` retries; a lost `db.Ping` reply
-  also returns `driver.ErrBadConn`.
+  returns an error that matches `driver.ErrBadConn` (`errors.Is`).
 - **Dependencies and round trips.** The minimum Go version is still 1.21. The
   module now requires `gorm.io/gorm` v1.31.2 (was v1.31.1). After an
   autocommitted statement the next request first sends a small `CHECK_CAS`
