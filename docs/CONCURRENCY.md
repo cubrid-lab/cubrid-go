@@ -80,7 +80,7 @@ the reply. Every path that can send a request or reconnect holds it:
 | `conn.Prepare`, `stmt.Exec`, `stmt.Query` (context-free forms, which `database/sql` does not call), `conn.ServerVersion`, `stmt.Close` | yes | yes | no |
 | `rows.Next` (when it fetches more rows), `rows.Close` (when the rows own their handle), and either of them when it sends a closed statement's deferred `CLOSE_REQ` | yes | yes | no |
 | `tx.Commit`, `tx.Rollback` | yes | yes | no |
-| `conn.Begin`, `conn.BeginTx` | no (nothing is sent) | yes | no |
+| `conn.Begin`, `conn.BeginTx` | no (nothing is sent) | yes (`BeginTx` rejects unsupported options before it takes the lock) | no |
 | `conn.IsValid` (`driver.Validator`; reads `closed` so `database/sql` drops a retired connection instead of pooling it) | no (nothing is sent) | yes | no |
 | `conn.Close` | no | yes | no |
 
