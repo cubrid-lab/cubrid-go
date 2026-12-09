@@ -6,35 +6,30 @@ type tx struct {
 }
 
 // Commit commits the current transaction.
-func (t *tx) Commit() error {
-	t.conn.mu.Lock()
-	defer t.conn.mu.Unlock()
-
-	req := WriteEndTran(TxCommit, t.conn.casInfo)
-	resp, err := t.conn.sendAndRecv(req)
-	if err != nil {
-		return err
-	}
-	if err = ParseSimpleResponse(resp); err != nil {
-		return err
-	}
-	t.conn.autoCommit = true
-	return nil
-}
+func (t *tx) Commit() error { return t.end(TxCommit) }
 
 // Rollback aborts the current transaction.
-func (t *tx) Rollback() error {
-	t.conn.mu.Lock()
-	defer t.conn.mu.Unlock()
+func (t *tx) Rollback() error { return t.end(TxRollback) }
 
-	req := WriteEndTran(TxRollback, t.conn.casInfo)
-	resp, err := t.conn.sendAndRecv(req)
+// end sends END_TRAN and returns the connection to the autocommit mode its
+// DSN configured, not to a hard-coded true.
+//
+// If the CAS rejects END_TRAN, the transaction state is unknown and the
+// session may still hold an open transaction. The connection is retired so
+// database/sql (via IsValid) never hands it to another caller.
+func (t *tx) end(kind byte) error {
+	c := t.conn
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.autoCommit = c.defaultAutoCommit
+	resp, err := c.sendAndRecv(WriteEndTran(kind, c.casInfo))
 	if err != nil {
 		return err
 	}
 	if err = ParseSimpleResponse(resp); err != nil {
+		c.retireTransport()
 		return err
 	}
-	t.conn.autoCommit = true
 	return nil
 }

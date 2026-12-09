@@ -45,6 +45,8 @@ func (d *Driver) Open(dsn string) (driver.Conn, error) {
 		password:   cfg.password,
 		timeout:    cfg.timeout,
 		autoCommit: cfg.autoCommit,
+
+		defaultAutoCommit: cfg.autoCommit,
 	}
 	if err := c.connect(); err != nil {
 		// A handshake that failed after the CAS accepted the connection (for
