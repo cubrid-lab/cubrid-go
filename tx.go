@@ -3,6 +3,9 @@ package cubrid
 // tx implements database/sql/driver.Tx.
 type tx struct {
 	conn *conn
+	// restoreIsolation is the session isolation level to put back when the
+	// transaction ends; 0 if BeginTx did not change it.
+	restoreIsolation int32
 }
 
 // Commit commits the current transaction.
@@ -30,6 +33,14 @@ func (t *tx) end(kind byte) error {
 	if err = ParseSimpleResponse(resp); err != nil {
 		c.retireTransport()
 		return err
+	}
+	if t.restoreIsolation != 0 {
+		// The transaction is over; a session left at the wrong isolation
+		// level must not return to the pool.
+		if err = c.setIsolationLocked(t.restoreIsolation); err != nil {
+			c.retireTransport()
+			return err
+		}
 	}
 	return nil
 }

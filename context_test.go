@@ -234,13 +234,10 @@ func TestExecContextWorksWithDML(t *testing.T) {
 	}
 }
 
-func TestBeginTxAcceptsOptions(t *testing.T) {
+func TestBeginTxDefaultOptionsSendNothing(t *testing.T) {
 	c := &conn{autoCommit: true}
 
-	tx, err := c.BeginTx(context.Background(), driver.TxOptions{
-		Isolation: driver.IsolationLevel(6),
-		ReadOnly:  true,
-	})
+	tx, err := c.BeginTx(context.Background(), driver.TxOptions{})
 	if err != nil {
 		t.Fatalf("BeginTx error: %v", err)
 	}

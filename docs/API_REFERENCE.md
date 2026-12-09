@@ -271,6 +271,8 @@ if err := tx.Commit(); err != nil {
 
 > **Behavior**: `Begin()` sets `autoCommit = false`. After `Commit()` or `Rollback()`, auto-commit is restored to the value configured in the DSN (`autocommit`, default `true`). If the CAS rejects the end-of-transaction request, the connection is discarded instead of returned to the pool, because its transaction state is unknown.
 
+> **`sql.TxOptions`**: `db.BeginTx` honors `Isolation` for `sql.LevelReadCommitted`, `sql.LevelRepeatableRead` and `sql.LevelSerializable`. The level applies to the transaction and the session's previous level is restored when it ends. `sql.LevelDefault` keeps the session level. Any other level (read uncommitted, snapshot, linearizable, write committed) and `ReadOnly: true` return an error, because CUBRID has no equivalent and the driver does not downgrade silently.
+
 ### db.Ping
 
 Check that the connection to CUBRID is alive:

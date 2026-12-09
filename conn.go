@@ -2,6 +2,7 @@ package cubrid
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"encoding/binary"
 	"errors"
@@ -709,7 +710,38 @@ func (c *conn) Begin() (driver.Tx, error) {
 	return &tx{conn: c}, nil
 }
 
+// isolationValue maps a database/sql isolation level to the CUBRID value.
+// Levels CUBRID has no equivalent for are rejected rather than downgraded.
+func isolationValue(level driver.IsolationLevel) (int32, error) {
+	switch sql.IsolationLevel(level) {
+	case sql.LevelReadCommitted:
+		return cubridIsolationReadCommitted, nil
+	case sql.LevelRepeatableRead:
+		return cubridIsolationRepeatableRead, nil
+	case sql.LevelSerializable:
+		return cubridIsolationSerializable, nil
+	}
+	return 0, fmt.Errorf("cubrid: unsupported transaction isolation level %s", sql.IsolationLevel(level))
+}
+
+// BeginTx starts a transaction. Isolation levels CUBRID supports (read
+// committed, repeatable read, serializable) apply to this transaction and the
+// previous level is restored when it ends. Any other level, and ReadOnly,
+// return an error before anything is sent: CUBRID has no read-only
+// transactions, and silently ignoring either option would weaken what the
+// caller asked for.
 func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if opts.ReadOnly {
+		return nil, errors.New("cubrid: read-only transactions are not supported")
+	}
+	var want int32
+	if sql.IsolationLevel(opts.Isolation) != sql.LevelDefault {
+		var err error
+		if want, err = isolationValue(opts.Isolation); err != nil {
+			return nil, err
+		}
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -724,9 +756,50 @@ func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, e
 		return nil, err
 	}
 
-	_ = opts
+	t := &tx{conn: c}
+	if want != 0 {
+		stopWatch := c.watchContextCancel(ctx)
+		defer stopWatch()
+		prev, err := c.swapIsolationLocked(want)
+		if err != nil {
+			if ctxErr := c.requestErr(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			return nil, err
+		}
+		t.restoreIsolation = prev
+	}
 	c.autoCommit = false
-	return &tx{conn: c}, nil
+	return t, nil
+}
+
+// swapIsolationLocked sets the session isolation level to want and returns
+// the level to restore, or 0 if the session already had it. The caller holds
+// c.mu.
+func (c *conn) swapIsolationLocked(want int32) (int32, error) {
+	resp, err := c.sendAndRecv(WriteGetDbParameter(dbParamIsolationLevel, c.casInfo))
+	if err != nil {
+		return 0, err
+	}
+	prev, err := ParseGetDbParameter(resp)
+	if err != nil {
+		return 0, err
+	}
+	if prev == want {
+		return 0, nil
+	}
+	if err := c.setIsolationLocked(want); err != nil {
+		return 0, err
+	}
+	return prev, nil
+}
+
+func (c *conn) setIsolationLocked(level int32) error {
+	resp, err := c.sendAndRecv(WriteSetDbParameter(dbParamIsolationLevel, level, c.casInfo))
+	if err != nil {
+		return err
+	}
+	return ParseSimpleResponse(resp)
 }
 
 // Ping implements driver.Pinger: it sends GET_DB_VERSION (FC=15) and checks

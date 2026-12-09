@@ -427,6 +427,50 @@ func ParseGetDbVersion(data []byte) (string, error) {
 
 // ─── Check CAS (FC=32) ───────────────────────────────────────────────────────
 
+// DB parameter ids for GET_DB_PARAMETER / SET_DB_PARAMETER.
+const dbParamIsolationLevel = 1
+
+// CUBRID isolation level values carried by the isolation parameter.
+const (
+	cubridIsolationReadCommitted  = 4 // TRAN_REP_CLASS_COMMIT_INSTANCE
+	cubridIsolationRepeatableRead = 5 // TRAN_REP_CLASS_REP_INSTANCE
+	cubridIsolationSerializable   = 6 // TRAN_SERIALIZABLE
+)
+
+// WriteGetDbParameter returns a GET_DB_PARAMETER request packet.
+func WriteGetDbParameter(param int32, casInfo [SizeCASInfo]byte) []byte {
+	w := newPacketWriter()
+	w.writeByte(FuncGetDbParameter)
+	w.addInt(param)
+	payload := w.toBytes()
+	return append(buildProtocolHeader(len(payload), casInfo), payload...)
+}
+
+// ParseGetDbParameter parses a GET_DB_PARAMETER response into its value.
+func ParseGetDbParameter(data []byte) (int32, error) {
+	if err := ParseSimpleResponse(data); err != nil {
+		return 0, err
+	}
+	if len(data) < SizeCASInfo+2*SizeInt {
+		return 0, &OperationalError{CubridError{Code: -1,
+			Message: "cubrid: truncated GET_DB_PARAMETER reply"}}
+	}
+	reader := newPacketReader(data)
+	reader.parseRawBytes(SizeCASInfo)
+	reader.parseInt() // result code
+	return reader.parseInt(), nil
+}
+
+// WriteSetDbParameter returns a SET_DB_PARAMETER request packet.
+func WriteSetDbParameter(param, value int32, casInfo [SizeCASInfo]byte) []byte {
+	w := newPacketWriter()
+	w.writeByte(FuncSetDbParameter)
+	w.addInt(param)
+	w.addInt(value)
+	payload := w.toBytes()
+	return append(buildProtocolHeader(len(payload), casInfo), payload...)
+}
+
 // WriteCheckCas returns a CHECK_CAS request packet (FC=32, no arguments).
 func WriteCheckCas(casInfo [SizeCASInfo]byte) []byte {
 	w := newPacketWriter()
