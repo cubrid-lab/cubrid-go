@@ -66,17 +66,17 @@ func TestEscapeStringUnknownModeIsRejected(t *testing.T) {
 }
 
 func TestFormatValueWithModeQuotesString(t *testing.T) {
-	got, err := FormatValueWithMode(`a\b`, stringEscapeModeLiteralBackslash)
+	got, err := formatValueWithMode(`a\b`, stringEscapeModeLiteralBackslash)
 	if err != nil {
-		t.Fatalf("FormatValueWithMode returned error: %v", err)
+		t.Fatalf("formatValueWithMode returned error: %v", err)
 	}
 	if got != `'a\b'` {
 		t.Fatalf("unexpected literal: %q", got)
 	}
 
-	got, err = FormatValueWithMode(`a\b`, stringEscapeModeBackslashEscapes)
+	got, err = formatValueWithMode(`a\b`, stringEscapeModeBackslashEscapes)
 	if err != nil {
-		t.Fatalf("FormatValueWithMode returned error: %v", err)
+		t.Fatalf("formatValueWithMode returned error: %v", err)
 	}
 	if got != `'a\\b'` {
 		t.Fatalf("unexpected literal: %q", got)
