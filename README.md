@@ -38,7 +38,7 @@ go get github.com/cubrid-lab/cubrid-go
 
 **Requirements**: Go 1.21+
 
-> **Import path change:** the module path is `github.com/cubrid-lab/cubrid-go` starting with the first release after v0.2.1. v0.2.1 and earlier are published as `github.com/cubrid-labs/cubrid-go`. See the [upgrade notes](CHANGELOG.md#upgrade-notes) to migrate.
+> **Import path change:** the module path is `github.com/cubrid-lab/cubrid-go` starting with the first release after v0.2.1. v0.2.1 and earlier are published as `github.com/cubrid-labs/cubrid-go`. See the [upgrade notes](docs/releases/v0.3.0.md#upgrade-notes) to migrate.
 
 ## Quick Start
 
