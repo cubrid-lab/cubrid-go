@@ -243,7 +243,7 @@ Measure under production-like load and adjust from there. If requests begin queu
 |:--------|:-------|:------|
 | Pure TCP (no shared library) | ✅ | No CGO; the driver module requires only the standard library |
 | `database/sql` driver | ✅ | Full interface |
-| Parameterized queries (`?`) | ✅ | Client-side interpolation |
+| Parameterized queries (`?`) | ✅ | Prepared statements bind values; direct queries interpolate client-side ([details](docs/API_REFERENCE.md#parameter-binding)) |
 | Transactions (`Begin/Commit/Rollback`) | ✅ | |
 | GORM dialector | ✅ | Models, migrations, CRUD; separate module `github.com/cubrid-lab/cubrid-go/dialector` |
 | GORM AutoMigrate | ✅ | Create tables, add columns |
@@ -260,6 +260,12 @@ Measure under production-like load and adjust from there. If requests begin queu
 
 ### Go → CUBRID (Parameters)
 
+A prepared statement (`db.Prepare`, `tx.Prepare`) sends its arguments as bound
+values next to the SQL, so none of the escaping below applies to it; see
+[Parameter Binding](docs/API_REFERENCE.md#parameter-binding) for the bound
+types. A direct `db.Query`/`db.Exec` with arguments interpolates them as
+literals:
+
 | Go Type | CUBRID Literal | Example |
 |:--------|:---------------|:--------|
 | `nil` | `NULL` | |
@@ -275,10 +281,11 @@ Measure under production-like load and adjust from there. If requests begin queu
 Float parameters must be finite. NaN and infinities return a client-side
 `*cubrid.ProgrammingError` rather than producing a SQL literal.
 
-String parameters are interpolated as SQL string literals, so they must be
-escaped according to the server's `no_backslash_escapes` system parameter. The
-driver negotiates this once per physical connection (on the first parameterized
-query) by probing with `SELECT CHAR_LENGTH('\\')` and caches the result:
+String arguments of a direct query are interpolated as SQL string literals,
+so they must be escaped according to the server's `no_backslash_escapes`
+system parameter. The driver negotiates this once per physical connection (on
+the first direct query with arguments) by probing with
+`SELECT CHAR_LENGTH('\\')` and caches the result:
 
 - **`no_backslash_escapes=yes`** (the CUBRID default): a backslash is an
   ordinary character; only the single quote is doubled (`'` → `''`).
@@ -289,10 +296,11 @@ query) by probing with `SELECT CHAR_LENGTH('\\')` and caches the result:
 If the mode cannot be determined, the driver returns an error rather than
 guessing, because an incorrect mode would silently corrupt string data.
 
-> **Binary data**: a `string` parameter containing a NUL (`0x00`) or Ctrl-Z
-> (`0x1A`) byte is rejected — CUBRID cannot represent these safely inside a
-> string literal. Pass such values as a `[]byte` parameter (encoded as `X'..'`)
-> instead.
+> **Binary data**: an interpolated `string` argument containing a NUL
+> (`0x00`) or Ctrl-Z (`0x1A`) byte is rejected — CUBRID cannot represent these
+> safely inside a string literal. Pass such values as a `[]byte` parameter
+> (encoded as `X'..'`), or use a prepared statement, which binds the string
+> as is.
 
 ### CUBRID → Go (Results)
 

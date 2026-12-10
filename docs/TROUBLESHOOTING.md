@@ -212,8 +212,8 @@ to the session that created them, and the new session numbers its own handles
 from the start, so an old handle number can name a different statement there.
 cubrid-go therefore never sends an old handle on a new session:
 
-- `stmt.Exec` / `stmt.Query` without arguments return `driver.ErrBadConn`
-  before anything is sent. For a statement from `db.Prepare`, `database/sql`
+- `stmt.Exec` / `stmt.Query`, with or without arguments, return
+  `driver.ErrBadConn` before anything is sent. For a statement from `db.Prepare`, `database/sql`
   discards the connection and prepares the statement again on another one, so
   the call succeeds without application changes.
 - A statement bound to one connection (`sql.Conn`, `sql.Tx`) cannot move to
@@ -229,14 +229,19 @@ cubrid-go therefore never sends an old handle on a new session:
   with `driver: bad connection` instead. In both cases, run the query again.
 - `stmt.Close()` and `rows.Close()` release nothing on the new session.
 
-Statements executed with arguments send the full SQL text, not the handle, and
-keep working.
+A schema change (for example `ALTER TABLE` on a table a prepared statement
+reads) does not need this: the server reports that its plan for the handle is
+no longer valid before running the statement, and the driver prepares the
+statement again on the same session and runs it.
 
 ## Query Issues
 
 ### Expected N bind args, got M
 
-**Error**: `cubrid: expected 3 bind args, got 2`
+**Error**: `cubrid: expected 3 bind args, got 2` (direct query), or
+`statement has 3 parameter placeholders but 2 arguments were given` (prepared
+statement used through the driver directly; through `database/sql` the error
+is `sql: expected 3 arguments, got 2`)
 
 The number of `?` placeholders doesn't match the number of arguments:
 
@@ -510,10 +515,14 @@ for offset := 0; ; offset += 1000 {
 
 ### Client-side parameter interpolation
 
-cubrid-go interpolates query parameters **client-side** before sending to the server. This means:
+A prepared statement (`db.Prepare`, `tx.Prepare`) sends its arguments as bound
+values next to the SQL: nothing is escaped or interpolated, and a value cannot
+change the statement. A direct `db.Query`/`db.Exec` with arguments still
+interpolates them **client-side** (tracked in
+[#142](https://github.com/cubrid-lab/cubrid-go/issues/142)). For those:
 
 1. **String escaping** is done by the driver, not the server
-2. The escaping covers single quotes (`'` → `''`) and backslashes (`\` → `\\`)
+2. Single quotes are always doubled (`'` → `''`); backslashes and CR/LF are escaped as well when the server's `no_backslash_escapes` is `no`
 3. Always use parameterized queries — never string concatenation
 
 ```go

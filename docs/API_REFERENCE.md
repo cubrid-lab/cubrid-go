@@ -355,16 +355,69 @@ db.Query("SELECT * FROM t WHERE col1 = ? AND col2 = ?", val1, val2)
 
 ### How It Works
 
-Parameters are interpolated **client-side** into the SQL string before sending to the server. The driver:
+How the values reach the server depends on how the statement is run.
 
-1. Splits the SQL on `?` placeholders
-2. Converts each Go value to a CUBRID SQL literal via `FormatValue()`
-3. Concatenates the parts into a complete SQL string
-4. Sends the interpolated SQL via `PREPARE_AND_EXECUTE` (FC=41)
+**Prepared statements** (`db.Prepare`, `tx.Prepare`, `conn.PrepareContext`)
+send their values **bound**, next to the SQL, never inside it. `Prepare` sends
+`PREPARE` (FC=2) once; every `Exec` and `Query` sends `EXECUTE` (FC=3) on that
+same server handle with the arguments as typed values, so the statement is
+compiled once and the SQL text is never rewritten. Quotes, backslashes and NUL
+bytes in a string need no escaping, and the server's `no_backslash_escapes`
+setting does not matter.
 
-> **Security Note**: String values are escaped (single quotes doubled, backslashes escaped) to prevent SQL injection. However, client-side interpolation means the driver is responsible for escaping — not the database server. Always use parameterized queries; never concatenate user input into SQL strings.
+**Direct queries with arguments** (`db.Query`, `db.Exec`, `tx.Exec` and the
+like, called with arguments and without `Prepare`) still interpolate the
+arguments **client-side** into the SQL text, escaped for the connection's
+negotiated `no_backslash_escapes` mode, and send it with
+`PREPARE_AND_EXECUTE` (FC=41), which cannot carry bound values. Moving them to
+bound values is tracked in [#142](https://github.com/cubrid-lab/cubrid-go/issues/142).
+Until then, prepare a statement to get bound values.
 
-### Supported Value Types
+> **Security Note**: Always pass user input as `?` arguments; never
+> concatenate it into SQL. Bound values cannot change the SQL. Interpolated
+> values are escaped by the driver (single quotes doubled; backslashes and
+> CR/LF escaped as well when the server processes backslash escapes).
+
+### Bound Value Types (prepared statements)
+
+| Go type | Sent as | Notes |
+|:--------|:--------|:------|
+| `nil` | `NULL` | |
+| `bool` | `SMALLINT` 1 or 0 | CUBRID has no BOOLEAN |
+| `int64` | `BIGINT` | Full range; the server rejects a value that does not fit the column |
+| `float64` | `DOUBLE` | NaN and infinities are rejected before anything is sent (`*cubrid.ProgrammingError`) |
+| `string` | `STRING` (UTF-8) | Stored as given, including quotes, backslashes and NUL bytes |
+| `[]byte` | `BIT VARYING` | An empty or nil slice is sent as an empty `STRING`, which stores `X''` and equals `X''`: the protocol reads an empty binary value as NULL |
+| `time.Time` | `DATETIME` | Converted to UTC, millisecond precision; a UTC year outside 1–9999 is rejected before anything is sent |
+
+`database/sql` converts other values first (`int`, `float32`, `driver.Valuer`
+and so on) to one of these. A value of any other type is an error before
+anything is sent: the driver never formats it as text. For exact decimals,
+pass a `string` such as `"12345678901234567890.0123456789"`; the server
+converts it to the column's `NUMERIC` type and rejects a value that does not
+fit. The server converts a bound value to the column type, and refuses what it
+cannot convert (for example an `int64` beyond `INTEGER`, or a time before 1970
+for `TIMESTAMP`) with an error instead of storing something else.
+
+The argument count must equal the number of `?` placeholders the server found
+when preparing; otherwise the call fails before anything is sent.
+
+### Prepared Statement Lifetime
+
+- If the server reports that its plan for the handle is no longer valid
+  (`CAS_ER_STMT_POOLING`: after the table was altered or recreated, or after
+  the server refused to convert a bound value), the statement did not run;
+  the driver releases the handle, prepares the SQL again and executes it once
+  more. Any other error is returned and never repeated.
+- If the connection reconnected since `Prepare` (for example after a broker
+  restart), the handle belongs to the old session and is never sent; the call
+  returns `driver.ErrBadConn` before sending anything, and `database/sql`
+  prepares the statement again on a connection.
+- Running the statement again while rows from it are still open gives the new
+  execution a handle of its own, so the open rows keep reading their own
+  result.
+
+### Interpolated Value Types (direct queries)
 
 | Go Type | CUBRID Literal | Example |
 |:--------|:---------------|:--------|
@@ -384,7 +437,8 @@ Unsupported types return an error: `cubrid: unsupported value type <T>`.
 
 ### Go → CUBRID SQL Literals
 
-Used when sending parameters to the server:
+Used for the arguments of direct queries (see [Parameter Binding](#parameter-binding);
+prepared statements bind values instead):
 
 | Go Type | CUBRID SQL | Notes |
 |:--------|:-----------|:------|
@@ -599,9 +653,9 @@ All messages use big-endian byte order. Framed responses follow this structure:
 |:-----|:-----|:--------|
 | 1 | `END_TRAN` | COMMIT or ROLLBACK |
 | 2 | `PREPARE` | Prepare a SQL statement |
-| 3 | `EXECUTE` | Execute a prepared statement |
+| 3 | `EXECUTE` | Execute a prepared statement, with bound values after its ten fixed arguments as (type, value) pairs |
 | 6 | `CLOSE_REQ_HANDLE` | Release a server-side handle |
 | 8 | `FETCH` | Fetch rows from a cursor |
 | 15 | `GET_DB_VERSION` | Get server version (used for Ping) |
 | 31 | `CON_CLOSE` | Close the connection |
-| 41 | `PREPARE_AND_EXECUTE` | Prepare + execute in one round-trip |
+| 41 | `PREPARE_AND_EXECUTE` | Prepare + execute in one round-trip; cannot carry bound values |
