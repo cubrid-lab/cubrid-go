@@ -295,7 +295,7 @@ if err := tx.Commit(); err != nil {
 }
 ```
 
-> **Behavior**: `Begin()` sets `autoCommit = false`. After `Commit()` or `Rollback()`, auto-commit is restored to `true`.
+> **Behavior**: `Begin()` sets `autoCommit = false`. After `Commit()` or `Rollback()`, auto-commit is restored to the value configured in the DSN (`autocommit`, default `true`). If the CAS rejects the end-of-transaction request, the connection is discarded instead of returned to the pool, because its transaction state is unknown.
 
 > **`sql.TxOptions` are not supported yet**: `db.BeginTx` (and `sql.Conn.BeginTx`) return an error before anything is sent if `ReadOnly` is `true` (`cubrid: driver does not support read-only transactions`) or `Isolation` is anything other than `sql.LevelDefault` (`cubrid: driver does not support non-default isolation level`). `nil` options and the zero value start an ordinary transaction at the session's isolation level. Support for isolation levels is tracked in [#106](https://github.com/cubrid-lab/cubrid-go/issues/106).
 
