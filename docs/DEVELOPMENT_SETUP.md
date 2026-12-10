@@ -21,7 +21,7 @@ Optional checks: `go test -race -short ./...`, `go build ./...`, `make doctor`. 
 
 ## Real CUBRID on an isolated local environment
 
-The repository contains `docker-compose.yml` using `cubrid/cubrid:${CUBRID_VERSION:-11.2}`, `CUBRID_DB=testdb` and host port 33000. The service health check executes SQL using `csql`; also verify the actual broker is reachable before treating the integration suite as executed.
+The repository contains `docker-compose.yml` using `cubrid/cubrid:${CUBRID_VERSION:-11.4}` (set `CUBRID_VERSION` to diagnose another version), `CUBRID_DB=testdb` and host port 33000. The service health check executes SQL using `csql`; also verify the actual broker is reachable before treating the integration suite as executed.
 
 ```sh
 docker compose up -d
@@ -31,13 +31,13 @@ docker compose down
 ```
 
 The live tests connect to `cubrid://dba:@localhost:33000/testdb?autocommit=true` unless the
-test-only `CUBRID_GO_TEST_DSN` variable names another Go `cubrid://` URL. CI also sets the
-JDBC-style `CUBRID_TEST_DSN`; the Go integration helper does not read that variable. Each test creates its own
+test-only `CUBRID_GO_TEST_DSN` variable names another Go `cubrid://` URL. CI uses the default
+DSN. The JDBC-style `CUBRID_TEST_DSN` is not read by the Go integration helper. Each test creates its own
 tables named `go_test_<purpose>_<random hex>` with a plain `CREATE TABLE` and drops only those in
 `t.Cleanup`; it never drops or reuses a pre-existing table (such as a fixed `go_test_basic`), and a
 failing cleanup `DROP` fails the test.
 
-Use a disposable test DB only. Existing CI has CUBRID 11.0 and 11.2 lanes, not comprehensive 10.2–11.4 evidence. Record actual test names/case counts, Go version, database version and skips. An integration test job that executes zero meaningful queries is not passing DB evidence. Do not infer that a healthy container alone establishes correctness.
+Use a disposable test DB only. Ordinary CI runs the integration tests against a single CUBRID 11.4 server (the moving `11.4` image tag; the job summary records the image digest and engine version). That is not evidence for 10.x, 11.0 or 11.2, and not comprehensive 10.2–11.4 evidence; older versions are not covered by any automated job today and are the responsibility of the planned release gate ([#63](https://github.com/cubrid-lab/cubrid-go/issues/63)). CI fails the job if no `Integration` test passes or if a top-level live test is skipped. Record actual test names/case counts, Go version, database version and skips. An integration test job that executes zero meaningful queries is not passing DB evidence. Do not infer that a healthy container alone establishes correctness.
 
 ## Integration with the ORM and distribution
 

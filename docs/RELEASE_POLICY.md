@@ -72,7 +72,7 @@ Release automation may prepare a candidate PR, but **must not skip the review, r
 
 **Scope:** This is a policy requirement. Existing green CI runs are not reclassified as complete integration evidence. Implementation of new CI jobs, server provisioning and tests must be separately reviewed. No automatic 1.0 release is authorized by this document.
 
-**Go-specific current evidence:** `.github/workflows/ci.yml` provisions CUBRID `11.0` and `11.2` and runs `go test -v -run Integration ./...`. Extend this into a release-specific gate that reports which real integration tests executed, checks intended supported version boundaries (the advertised `10.2–11.4` range has **not** been proved by those two lanes), and verifies race/reconnect/cancellation and driver `ErrBadConn` behavior. Separate ordinary PR CI from the final release candidate matrix.
+**Go-specific current evidence:** `.github/workflows/ci.yml` provisions a single CUBRID `11.4` service for ordinary pull requests and `main` and runs `go test -json -run Integration ./...`, failing on zero passed or any skipped top-level test. Extend this into a release-specific gate that reports which real integration tests executed, checks intended supported version boundaries (the advertised `10.2–11.4` range has **not** been proved by that single 11.4 lane), and verifies race/reconnect/cancellation and driver `ErrBadConn` behavior. Separate ordinary PR CI from the final release candidate matrix.
 
 Related current issues: [#39](https://github.com/cubrid-lab/cubrid-go/issues/39), [#41](https://github.com/cubrid-lab/cubrid-go/issues/41), [#43](https://github.com/cubrid-lab/cubrid-go/issues/43).
 
