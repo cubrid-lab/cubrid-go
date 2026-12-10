@@ -103,6 +103,23 @@ func TestTxEndRestoresDSNAutocommitThroughOpen(t *testing.T) {
 			if c.autoCommit != def {
 				t.Errorf("autocommit=%v rollback=%v: autoCommit after the transaction = %v", def, rollback, c.autoCommit)
 			}
+			// The flag the next statement sends is what the CAS acts on.
+			if _, err := c.ExecContext(context.Background(), "INSERT INTO t VALUES (1)", nil); err != nil {
+				t.Fatalf("INSERT after the transaction: %v", err)
+			}
+			f.mu.Lock()
+			sent := f.autoCommits
+			f.mu.Unlock()
+			// The INSERT, then the LAST_INSERT_ID() lookup after it.
+			if len(sent) == 0 {
+				t.Fatalf("autocommit=%v rollback=%v: no PREPARE_AND_EXECUTE was sent", def, rollback)
+			}
+			for _, flag := range sent {
+				if flag != def {
+					t.Errorf("autocommit=%v rollback=%v: statements sent autocommit flags %v, want all %v", def, rollback, sent, def)
+					break
+				}
+			}
 			_ = c.Close()
 		}
 	}
