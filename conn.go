@@ -2,6 +2,7 @@ package cubrid
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"encoding/binary"
 	"errors"
@@ -40,7 +41,7 @@ type conn struct {
 	// physical connection. It starts unknown and is resolved on first
 	// parameterized execution via ensureStringEscapeModeLocked. It is reset to
 	// unknown on every (re)connect. All access is guarded by mu.
-	stringEscapeMode StringEscapeMode
+	stringEscapeMode stringEscapeMode
 	// reqCtx and reqDeadline hold the context and deadline of the running
 	// context-aware call (QueryContext, ExecContext, PrepareContext,
 	// stmt.ExecContext/QueryContext, BeginTx, Ping) (set by applyContextDeadline,
@@ -758,7 +759,22 @@ func (c *conn) Begin() (driver.Tx, error) {
 	return &tx{conn: c}, nil
 }
 
+// BeginTx implements driver.ConnBeginTx. It starts a transaction like Begin,
+// returning the context's error if it has already ended.
+//
+// The driver does not support isolation levels or read-only transactions yet
+// (#106). A non-default isolation level or ReadOnly returns an error before
+// anything is sent or any connection state changes, as database/sql did
+// before the driver implemented driver.ConnBeginTx, so a caller is never
+// handed a transaction with weaker guarantees than it asked for.
 func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if opts.Isolation != driver.IsolationLevel(sql.LevelDefault) {
+		return nil, errors.New("cubrid: driver does not support non-default isolation level")
+	}
+	if opts.ReadOnly {
+		return nil, errors.New("cubrid: driver does not support read-only transactions")
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -773,7 +789,6 @@ func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, e
 		return nil, err
 	}
 
-	_ = opts
 	c.autoCommit = false
 	return &tx{conn: c}, nil
 }
@@ -868,7 +883,7 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []driver.Nam
 		if err = c.ensureStringEscapeModeLocked(); err != nil {
 			return nil, err
 		}
-		interpolatedSQL, err = InterpolateArgsWithMode(query, values, c.stringEscapeMode)
+		interpolatedSQL, err = interpolateArgsWithMode(query, values, c.stringEscapeMode)
 		if err != nil {
 			return nil, err
 		}
@@ -931,7 +946,7 @@ func (c *conn) ExecContext(ctx context.Context, query string, args []driver.Name
 		if err = c.ensureStringEscapeModeLocked(); err != nil {
 			return nil, err
 		}
-		interpolatedSQL, err = InterpolateArgsWithMode(query, values, c.stringEscapeMode)
+		interpolatedSQL, err = interpolateArgsWithMode(query, values, c.stringEscapeMode)
 		if err != nil {
 			return nil, err
 		}

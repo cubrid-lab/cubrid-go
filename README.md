@@ -10,7 +10,7 @@
 
 <!-- BADGES:START -->
 [![Go Reference](https://pkg.go.dev/badge/github.com/cubrid-lab/cubrid-go.svg)](https://pkg.go.dev/github.com/cubrid-lab/cubrid-go)
-[![v0.2.1](https://img.shields.io/badge/version-v0.2.1-blue.svg)](https://github.com/cubrid-lab/cubrid-go/releases)
+[![v0.3.0](https://img.shields.io/badge/version-v0.3.0-blue.svg)](https://github.com/cubrid-lab/cubrid-go/releases)
 [![Go 1.21+](https://img.shields.io/badge/go-1.21%2B-00ADD8.svg)](https://go.dev)
 [![CI](https://github.com/cubrid-lab/cubrid-go/actions/workflows/ci.yml/badge.svg)](https://github.com/cubrid-lab/cubrid-go/actions/workflows/ci.yml)
 [![license](https://img.shields.io/github/license/cubrid-lab/cubrid-go)](https://github.com/cubrid-lab/cubrid-go/blob/main/LICENSE)
@@ -38,7 +38,7 @@ go get github.com/cubrid-lab/cubrid-go
 
 **Requirements**: Go 1.21+
 
-> **Import path change:** the module path is `github.com/cubrid-lab/cubrid-go` starting with the first release after v0.2.1. v0.2.1 and earlier are published as `github.com/cubrid-labs/cubrid-go`. See the [upgrade notes](CHANGELOG.md#upgrade-notes) to migrate.
+> **Import path change:** the module path is `github.com/cubrid-lab/cubrid-go` starting with v0.3.0. v0.2.1 and earlier are published as `github.com/cubrid-labs/cubrid-go`. See the [upgrade notes](docs/releases/v0.3.0.md#upgrade-notes) to migrate.
 
 ## Quick Start
 

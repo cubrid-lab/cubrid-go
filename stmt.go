@@ -74,7 +74,7 @@ func (s *stmt) sqlForExecLocked(args []driver.Value) (string, error) {
 	if err := s.conn.ensureStringEscapeModeLocked(); err != nil {
 		return "", err
 	}
-	return InterpolateArgsWithMode(s.query, args, s.conn.stringEscapeMode)
+	return interpolateArgsWithMode(s.query, args, s.conn.stringEscapeMode)
 }
 
 // NumInput returns the number of ? placeholders the server found during Prepare.
