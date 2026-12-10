@@ -319,6 +319,54 @@ func (c *conn) prepareAndExecuteBoundLocked(query string, args []driver.Value) (
 	return h, res, nil
 }
 
+// queryBoundLocked runs a direct query with arguments (conn.QueryContext):
+// the SQL is prepared as a handle of its own and executed with the
+// arguments bound, never interpolated. The returned rows own the handle and
+// release it on Close. If the request fails while ctx is done, it returns
+// ctx's error. The caller holds c.mu.
+func (c *conn) queryBoundLocked(ctx context.Context, query string, args []driver.Value) (driver.Rows, error) {
+	h, res, err := c.prepareAndExecuteBoundLocked(query, args)
+	if err != nil {
+		return nil, ctxErrOr(ctx, err)
+	}
+	return &rows{
+		conn:         c,
+		generation:   h.generation,
+		queryHandle:  h.handle,
+		columns:      h.prepared.Columns,
+		stmtType:     h.prepared.StatementType,
+		totalCount:   res.TotalTupleCount,
+		fetchedCount: len(res.Rows),
+		bufferedRows: res.Rows,
+		exhausted:    res.TupleCount == 0 || len(res.Rows) >= res.TotalTupleCount,
+		fetchSize:    defaultFetchSize,
+		closeHandle:  true,
+	}, nil
+}
+
+// execBoundLocked runs a direct execution with arguments
+// (conn.ExecContext): the SQL is prepared as a handle of its own, executed
+// with the arguments bound, never interpolated, and the handle is released
+// afterwards. Once the EXECUTE reply has arrived, the result is returned even
+// if ctx ended meanwhile. The caller holds c.mu.
+func (c *conn) execBoundLocked(ctx context.Context, query string, args []driver.Value) (driver.Result, error) {
+	h, res, err := c.prepareAndExecuteBoundLocked(query, args)
+	if err != nil {
+		return nil, ctxErrOr(ctx, err)
+	}
+	var affected int64
+	for _, info := range res.ResultInfos {
+		affected += int64(info.ResultCount)
+	}
+	var lastID int64
+	var lastIDErr error
+	if h.prepared.StatementType == StmtInsert {
+		lastID, lastIDErr = c.fetchLastInsertID()
+	}
+	c.closeQueryHandle(h.handle, h.generation)
+	return &result{lastInsertID: lastID, lastInsertIDErr: lastIDErr, rowsAffected: affected}, nil
+}
+
 // sendPrepareLocked sends PREPARE (FC=2) for query and returns the new
 // handle's details. The handle belongs to the session current when the call
 // returns, c.generation. PREPARE only compiles the statement; nothing is

@@ -37,7 +37,7 @@ Common issues and solutions when using cubrid-go.
   - [Connection pool exhaustion](#connection-pool-exhaustion)
   - [High memory usage on large fetches](#high-memory-usage-on-large-fetches)
 - [Security Considerations](#security-considerations)
-  - [Client-side parameter interpolation](#client-side-parameter-interpolation)
+  - [Parameter binding](#parameter-binding)
   - [SQL injection prevention](#sql-injection-prevention)
 - [Docker / Development Environment](#docker--development-environment)
   - [Setting up a test CUBRID instance](#setting-up-a-test-cubrid-instance)
@@ -238,10 +238,10 @@ statement again on the same session and runs it.
 
 ### Expected N bind args, got M
 
-**Error**: `cubrid: expected 3 bind args, got 2` (direct query), or
-`statement has 3 parameter placeholders but 2 arguments were given` (prepared
-statement used through the driver directly; through `database/sql` the error
-is `sql: expected 3 arguments, got 2`)
+**Error**: `statement has 3 parameter placeholders but 2 arguments were given`
+(through `database/sql`, a prepared statement reports
+`sql: expected 3 arguments, got 2` instead; `InterpolateArgs` reports
+`cubrid: expected 3 bind args, got 2`)
 
 The number of `?` placeholders doesn't match the number of arguments:
 
@@ -513,17 +513,13 @@ for offset := 0; ; offset += 1000 {
 
 ## Security Considerations
 
-### Client-side parameter interpolation
+### Parameter binding
 
-A prepared statement (`db.Prepare`, `tx.Prepare`) sends its arguments as bound
-values next to the SQL: nothing is escaped or interpolated, and a value cannot
-change the statement. A direct `db.Query`/`db.Exec` with arguments still
-interpolates them **client-side** (tracked in
-[#142](https://github.com/cubrid-lab/cubrid-go/issues/142)). For those:
-
-1. **String escaping** is done by the driver, not the server
-2. Single quotes are always doubled (`'` → `''`); backslashes and CR/LF are escaped as well when the server's `no_backslash_escapes` is `no`
-3. Always use parameterized queries — never string concatenation
+cubrid-go sends query arguments as bound values next to the SQL, for prepared
+statements and direct `db.Query`/`db.Exec` calls alike. Nothing is escaped or
+interpolated, a value cannot change the statement, and the server's
+`no_backslash_escapes` setting does not matter. Always use parameterized
+queries — never string concatenation.
 
 ```go
 // SAFE: uses parameterized query
@@ -535,7 +531,9 @@ db.Query("SELECT * FROM users WHERE name = '" + userInput + "'")
 
 ### SQL injection prevention
 
-The driver's `FormatValue()` function escapes all string values. However, for maximum safety:
+`FormatValue()` and `InterpolateArgs()` format values as SQL literals for
+logging only; their output assumes `no_backslash_escapes=yes` and is not meant
+to be executed. For maximum safety:
 
 1. **Always use `?` placeholders** for user-controlled values
 2. **Never use `fmt.Sprintf`** to build SQL with user input

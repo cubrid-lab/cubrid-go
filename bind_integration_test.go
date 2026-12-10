@@ -507,3 +507,141 @@ func TestPreparedBindingErrorsKeepConnIntegration(t *testing.T) {
 		t.Fatalf("rows: %d err %v, want 1", n, err)
 	}
 }
+
+// TestDirectBindingIntegration checks direct queries and executions with
+// arguments (db.Exec, db.Query, tx.Exec without Prepare), which bind their
+// values like prepared statements: stored values, lookups, argument count
+// errors, transactions and LastInsertId.
+func TestDirectBindingIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	db := openIntegrationDB(t)
+	table := newOwnedTable(t, db, "direct", "id INT AUTO_INCREMENT PRIMARY KEY, s VARCHAR(200), bits BIT VARYING(800), "+
+		"n NUMERIC(38,10), b BIGINT, d DOUBLE, dt DATETIME")
+	tricky := "it's a \\ back\\\\slash\r\n'); DELETE FROM " + table + "; --\x00\x1a"
+	when := time.Date(2024, 2, 29, 13, 14, 15, 678_000_000, time.UTC)
+
+	res, err := db.Exec("INSERT INTO "+table+" (s, bits, n, b, d, dt) VALUES (?, ?, ?, ?, ?, ?)",
+		tricky, []byte{0, 0x1a, 0xff}, "-12345678901234567890.0123456789", int64(math.MinInt64), 2.5e-300, when)
+	if err != nil {
+		t.Fatalf("INSERT: %v", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil || id <= 0 {
+		t.Fatalf("LastInsertId = %d, %v", id, err)
+	}
+	if _, err := db.Exec("INSERT INTO "+table+" (s, bits, n, b, d, dt) VALUES (?, ?, ?, ?, ?, ?)",
+		nil, []byte{}, nil, nil, nil, nil); err != nil {
+		t.Fatalf("INSERT NULLs: %v", err)
+	}
+
+	var s sql.NullString
+	var bits []byte
+	var n sql.NullString
+	var b sql.NullInt64
+	var d sql.NullFloat64
+	var dt sql.NullTime
+	if err := db.QueryRow("SELECT s, bits, n, b, d, dt FROM "+table+" WHERE id = ?", id).Scan(&s, &bits, &n, &b, &d, &dt); err != nil {
+		t.Fatalf("SELECT: %v", err)
+	}
+	if s.String != tricky || !bytes.Equal(bits, []byte{0, 0x1a, 0xff}) || n.String != "-12345678901234567890.0123456789" ||
+		b.Int64 != math.MinInt64 || d.Float64 != 2.5e-300 || !dt.Time.Equal(when) {
+		t.Fatalf("row %d: %q %x %q %d %v %v", id, s.String, bits, n.String, b.Int64, d.Float64, dt.Time)
+	}
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE s = ? AND bits = ? AND n = ?",
+		tricky, []byte{0, 0x1a, 0xff}, "-12345678901234567890.0123456789").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("lookup by bound values: %d %v, want 1", count, err)
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE s = ?", "' OR '1'='1").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("lookup with an injection attempt: %d %v, want 0", count, err)
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM " + table + " WHERE s IS NULL AND bits = X''").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("NULL string and empty bytes stored: %d %v, want 1", count, err)
+	}
+
+	// Argument count errors and refused values fail without storing anything.
+	if _, err := db.Exec("INSERT INTO "+table+" (s, b) VALUES (?, ?)", "x"); err == nil {
+		t.Fatal("INSERT with 1 argument for 2 placeholders: want an error")
+	}
+	if _, err := db.Exec("INSERT INTO "+table+" (s, b) VALUES (?, ?)", "x", int64(1), int64(2)); err == nil {
+		t.Fatal("INSERT with 3 arguments for 2 placeholders: want an error")
+	}
+	if _, err := db.Exec("INSERT INTO "+table+" (d) VALUES (?)", math.NaN()); err == nil {
+		t.Fatal("INSERT NaN: want an error")
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("rows after refused INSERTs: %d %v, want 2", count, err)
+	}
+
+	// Repeated direct executions in a transaction, rolled back, then committed.
+	ctx := context.Background()
+	for _, commit := range []bool{false, true} {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatalf("BeginTx: %v", err)
+		}
+		for i := int64(0); i < 3; i++ {
+			if _, err := tx.Exec("INSERT INTO "+table+" (s, b) VALUES (?, ?)", "tx", i); err != nil {
+				t.Fatalf("tx INSERT %d: %v", i, err)
+			}
+		}
+		var inTx int
+		if err := tx.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE s = ?", "tx").Scan(&inTx); err != nil || inTx != 3 {
+			t.Fatalf("rows seen inside the transaction: %d %v, want 3", inTx, err)
+		}
+		if commit {
+			err = tx.Commit()
+		} else {
+			err = tx.Rollback()
+		}
+		if err != nil {
+			t.Fatalf("end transaction: %v", err)
+		}
+		if err := db.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE s = ?", "tx").Scan(&count); err != nil {
+			t.Fatalf("count: %v", err)
+		}
+		if want := map[bool]int{false: 0, true: 3}[commit]; count != want {
+			t.Fatalf("after commit=%v: %d rows, want %d", commit, count, want)
+		}
+	}
+}
+
+// TestDirectBindingIgnoresBackslashModeIntegration checks that bound string
+// values do not depend on no_backslash_escapes: with the session switched to
+// backslash-escape processing (where the literal '\\' is one character), a
+// bound string with backslashes and quotes is stored and found unchanged.
+func TestDirectBindingIgnoresBackslashModeIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	db := openIntegrationDB(t)
+	table := newOwnedTable(t, db, "bsmode", "s VARCHAR(100)")
+	ctx := context.Background()
+	cn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("Conn: %v", err)
+	}
+	defer func() { _ = cn.Close() }()
+	if _, err := cn.ExecContext(ctx, "SET SYSTEM PARAMETERS 'no_backslash_escapes=no'"); err != nil {
+		t.Fatalf("SET SYSTEM PARAMETERS: %v", err)
+	}
+	defer func() {
+		if _, err := cn.ExecContext(ctx, "SET SYSTEM PARAMETERS 'no_backslash_escapes=yes'"); err != nil {
+			t.Errorf("restoring no_backslash_escapes: %v", err)
+		}
+	}()
+	var literalLen int
+	if err := cn.QueryRowContext(ctx, `SELECT CHAR_LENGTH('\\') FROM db_root`).Scan(&literalLen); err != nil || literalLen != 1 {
+		t.Fatalf("CHAR_LENGTH('\\\\') = %d %v; want 1 (backslash escapes active)", literalLen, err)
+	}
+	value := `C:\new\table 'x' \\ \'`
+	if _, err := cn.ExecContext(ctx, "INSERT INTO "+table+" (s) VALUES (?)", value); err != nil {
+		t.Fatalf("INSERT: %v", err)
+	}
+	var got string
+	if err := cn.QueryRowContext(ctx, "SELECT s FROM "+table+" WHERE s = ?", value).Scan(&got); err != nil || got != value {
+		t.Fatalf("stored %q (%v), want %q", got, err, value)
+	}
+}

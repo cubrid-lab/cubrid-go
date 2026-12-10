@@ -74,7 +74,7 @@ the reply. Every path that can send a request or reconnect holds it:
 
 | Entry point | Can reconnect | Holds `conn.mu` | Cancel watcher |
 |:--|:--|:--|:--|
-| `conn.QueryContext`, `conn.ExecContext` (including the escaping-mode probe, `LAST_INSERT_ID()` lookup and handle cleanup inside them) | yes | yes | yes |
+| `conn.QueryContext`, `conn.ExecContext` (including the `PREPARE` and `EXECUTE` of a call with arguments, the `LAST_INSERT_ID()` lookup and handle cleanup inside them) | yes | yes | yes |
 | `conn.Ping` | yes | yes | yes |
 | `conn.PrepareContext`, `stmt.ExecContext`, `stmt.QueryContext` (including preparing a statement again, the `LAST_INSERT_ID()` lookup and handle cleanup inside them) | yes | yes | yes |
 | `conn.Prepare`, `stmt.Exec`, `stmt.Query` (context-free forms, which `database/sql` does not call), `conn.ServerVersion`, `stmt.Close` | yes | yes | no |
@@ -93,7 +93,7 @@ the reply. Every path that can send a request or reconnect holds it:
 | `casInfo` (CAS status, including in/out of transaction) | `connect`, every reply, `CHECK_CAS` | `conn.mu` |
 | `closed` | `Close`, `retireTransport`, an interrupted probe | `conn.mu`, or before `Driver.Open` returns the connection (`retireTransport` on a failed handshake) |
 | `autoCommit` | `Begin`, `BeginTx`, `Commit`, `Rollback` | `conn.mu` |
-| `protoVer`, `stringEscapeMode` | `connect`, first direct query or execution with arguments (`QueryContext`, `ExecContext`) | `conn.mu` |
+| `protoVer` | `connect` | `conn.mu` |
 | `reqCtx`, `reqDeadline` (running request) | start and end of `QueryContext`, `ExecContext`, `PrepareContext`, `stmt.ExecContext`, `stmt.QueryContext`, `BeginTx`, `Ping` | `conn.mu` |
 | `canceled` (sticky cancellation of the running request) | cancel watcher; cleared when the watcher stops | atomic |
 | host, port, credentials, `timeout` | `Driver.Open` | not changed after `Open` |
@@ -163,7 +163,8 @@ expect:
   retires the connection, which `database/sql` then closes instead of
   reusing. A reply that has already arrived wins over a later cancellation:
   the call returns its result, and if the cancellation interrupts the
-  cleanup that follows (releasing a `PREPARE_AND_EXECUTE` handle, the
+  cleanup that follows (releasing the handle a direct query or execution
+  opened for itself, the
   `LAST_INSERT_ID()` lookup), the connection is retired so the handle is not
   left on a pooled session, and a failed lookup is reported by
   `Result.LastInsertId` rather than by `Exec`. Fetching more rows (`Rows.Next`), `Commit` and `Rollback` take no
