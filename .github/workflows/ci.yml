@@ -19,6 +19,17 @@ jobs:
           go-version: "1.22"
       - name: Go vet
         run: go vet ./...
+      - name: Go vet (GORM dialector module)
+        working-directory: dialector
+        run: go vet ./...
+      - name: Driver module requires only the standard library
+        run: |
+          modules=$(go list -m all)
+          if [ "$modules" != "github.com/cubrid-lab/cubrid-go" ]; then
+            echo "::error::The driver module must not require other modules. Put GORM or other third-party code in its own module (see dialector/go.mod)."
+            echo "$modules"
+            exit 1
+          fi
       - name: Go fmt check
         run: |
           if [ -n "$(gofmt -l .)" ]; then
@@ -42,6 +53,9 @@ jobs:
         run: go mod download
       - name: Run tests
         run: go test -v -short -coverprofile=coverage.out ./...
+      - name: Build the GORM dialector module
+        working-directory: dialector
+        run: go build ./...
       - name: Run race detector on the latest tested Go version
         if: matrix.go-version == '1.22'
         run: go test -race -short ./...
