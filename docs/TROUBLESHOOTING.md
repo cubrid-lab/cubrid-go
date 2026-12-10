@@ -178,10 +178,7 @@ exactly the size the reply declares for it; a value whose size does not fit
 its column type (for example an INTEGER that is not 4 bytes) fails the reply,
 so it cannot shift the columns after it. A reply that fails these
 checks comes from a broken or incompatible CAS, a proxy that corrupted the
-stream, or something that is not a CUBRID broker on that port. Reading a
-`SET`, `MULTISET` or `SEQUENCE` column of numbers or dates also fails this
-way, because the driver cannot decode collections yet
-([#104](https://github.com/cubrid-lab/cubrid-go/issues/104)).
+stream, or something that is not a CUBRID broker on that port.
 
 For a reply to a query, `rows.Next()`, `Commit` or `Rollback`, the driver
 returns an error that `errors.As` matches as `*OperationalError`, and retires

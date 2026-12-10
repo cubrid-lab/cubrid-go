@@ -3,6 +3,7 @@ package cubrid
 import (
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"io"
 )
 
@@ -184,6 +185,9 @@ func (r *rows) fillDest(dest []driver.Value, row []interface{}) error {
 			dest[i] = val
 		case []byte:
 			dest[i] = val
+		case unsupportedValue:
+			// The row is consumed; the connection stays usable.
+			return fmt.Errorf("cubrid: column %q: %s values are not supported yet", r.columns[i].Name, string(val))
 		default:
 			// Use fmt to produce a string representation for unsupported types.
 			dest[i] = v
@@ -197,7 +201,12 @@ func (r *rows) ColumnTypeDatabaseTypeName(i int) string {
 	if i < 0 || i >= len(r.columns) {
 		return ""
 	}
-	switch r.columns[i].ColumnType {
+	return typeName(r.columns[i].ColumnType)
+}
+
+// typeName returns the CUBRID name of a CAS column type.
+func typeName(colType int) string {
+	switch colType {
 	case TypeChar:
 		return "CHAR"
 	case TypeString:
@@ -238,6 +247,12 @@ func (r *rows) ColumnTypeDatabaseTypeName(i int) string {
 		return "CLOB"
 	case TypeEnum:
 		return "ENUM"
+	case TypeSet:
+		return "SET"
+	case TypeMultiset:
+		return "MULTISET"
+	case TypeSequence:
+		return "SEQUENCE"
 	case TypeNull:
 		return "NULL"
 	default:
