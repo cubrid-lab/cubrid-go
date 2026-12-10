@@ -6,7 +6,7 @@
 
 - Go **1.21 or later**, matching `go.mod` and CI's Go 1.21/1.22 lanes; a current developer Go toolchain may be newer, but older-version support requires CI evidence.
 - Optional Docker Compose for a real CUBRID broker. The Go module is built and tested with its documented Go toolchain.
-- **Module path:** starting with the next 0.x minor release the module path is `github.com/cubrid-lab/cubrid-go`, matching the repository. Releases up to and including `v0.2.1` were published as `github.com/cubrid-labs/cubrid-go`; they stay fetchable under that old path, but new code must import `github.com/cubrid-lab/cubrid-go`. See the upgrade notes in [CHANGELOG.md](../CHANGELOG.md) and [#57](https://github.com/cubrid-lab/cubrid-go/issues/57).
+- **Module path:** starting with `v0.3.0` the module path is `github.com/cubrid-lab/cubrid-go`, matching the repository. Releases up to and including `v0.2.1` were published as `github.com/cubrid-labs/cubrid-go`; they stay fetchable under that old path, but new code must import `github.com/cubrid-lab/cubrid-go`. See the [v0.3.0 upgrade notes](releases/v0.3.0.md#upgrade-notes) and [#57](https://github.com/cubrid-lab/cubrid-go/issues/57).
 
 ```sh
 git clone https://github.com/cubrid-lab/cubrid-go.git
@@ -25,13 +25,14 @@ The repository contains `docker-compose.yml` using `cubrid/cubrid:${CUBRID_VERSI
 
 ```sh
 docker compose up -d
-export CUBRID_TEST_DSN='CUBRID:localhost:33000:testdb:::'
+export CUBRID_GO_TEST_DSN='cubrid://dba:@localhost:33000/testdb?autocommit=true'
 go test -v -run Integration ./...
 docker compose down
 ```
 
 The live tests connect to `cubrid://dba:@localhost:33000/testdb?autocommit=true` unless the
-test-only `CUBRID_GO_TEST_DSN` variable names another Go `cubrid://` URL. Each test creates its own
+test-only `CUBRID_GO_TEST_DSN` variable names another Go `cubrid://` URL. CI also sets the
+JDBC-style `CUBRID_TEST_DSN`; the Go integration helper does not read that variable. Each test creates its own
 tables named `go_test_<purpose>_<random hex>` with a plain `CREATE TABLE` and drops only those in
 `t.Cleanup`; it never drops or reuses a pre-existing table (such as a fixed `go_test_basic`), and a
 failing cleanup `DROP` fails the test.

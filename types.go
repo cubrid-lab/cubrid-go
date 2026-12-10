@@ -3,22 +3,23 @@ package cubrid
 import (
 	"database/sql/driver"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// StringEscapeMode selects how string parameters are escaped when they are
+// stringEscapeMode selects how string parameters are escaped when they are
 // interpolated into SQL literal text. CUBRID's escaping rules depend on the
 // server system parameter no_backslash_escapes, so the correct mode must be
 // negotiated per connection (see conn.ensureStringEscapeModeLocked).
-type StringEscapeMode int
+type stringEscapeMode int
 
 const (
 	// stringEscapeModeUnknown means the server mode has not been negotiated yet.
 	// It is never used for actual execution: callers must resolve a concrete
 	// mode first, because guessing wrong silently corrupts every string param.
-	stringEscapeModeUnknown StringEscapeMode = iota
+	stringEscapeModeUnknown stringEscapeMode = iota
 	// stringEscapeModeLiteralBackslash is the CUBRID default
 	// (no_backslash_escapes=yes): a backslash is an ordinary character and only
 	// the single quote is doubled. This is the ANSI-SQL behaviour.
@@ -31,17 +32,17 @@ const (
 
 // InterpolateArgs replaces `?` placeholders with formatted argument literals
 // using literal-backslash (ANSI-SQL) escaping, the CUBRID default. It is kept
-// for conn-less callers such as the GORM dialector's Explain method, which
-// produce debug output rather than executed SQL. Actual query execution goes
-// through InterpolateArgsWithMode with the connection's negotiated mode.
+// for callers without a connection that need debug or log output rather than
+// executed SQL. Actual query execution escapes strings for the connection's
+// negotiated no_backslash_escapes mode.
 func InterpolateArgs(sql string, args []driver.Value) (string, error) {
-	return InterpolateArgsWithMode(sql, args, stringEscapeModeLiteralBackslash)
+	return interpolateArgsWithMode(sql, args, stringEscapeModeLiteralBackslash)
 }
 
-// InterpolateArgsWithMode is InterpolateArgs with an explicit escaping mode.
+// interpolateArgsWithMode is InterpolateArgs with an explicit escaping mode.
 // The mode must be a concrete (non-unknown) value; execution call sites resolve
 // it from the connection's negotiated no_backslash_escapes setting.
-func InterpolateArgsWithMode(sql string, args []driver.Value, mode StringEscapeMode) (string, error) {
+func interpolateArgsWithMode(sql string, args []driver.Value, mode stringEscapeMode) (string, error) {
 	placeholders := findBindPlaceholders(sql)
 	if len(placeholders) != len(args) {
 		return "", fmt.Errorf(
@@ -57,7 +58,7 @@ func InterpolateArgsWithMode(sql string, args []driver.Value, mode StringEscapeM
 	prev := 0
 	for i, pos := range placeholders {
 		sb.WriteString(sql[prev:pos])
-		formatted, err := FormatValueWithMode(args[i], mode)
+		formatted, err := formatValueWithMode(args[i], mode)
 		if err != nil {
 			return "", err
 		}
@@ -123,14 +124,15 @@ func findBindPlaceholders(sql string) []int {
 }
 
 // FormatValue converts a driver.Value to a CUBRID SQL literal string using
-// literal-backslash (ANSI-SQL) escaping, the CUBRID default. Kept for conn-less
-// callers such as the GORM dialector's Explain method.
+// literal-backslash (ANSI-SQL) escaping, the CUBRID default. Kept for callers
+// without a connection that need debug or log output.
 func FormatValue(v driver.Value) (string, error) {
-	return FormatValueWithMode(v, stringEscapeModeLiteralBackslash)
+	return formatValueWithMode(v, stringEscapeModeLiteralBackslash)
 }
 
-// FormatValueWithMode is FormatValue with an explicit string-escaping mode.
-func FormatValueWithMode(v driver.Value, mode StringEscapeMode) (string, error) {
+// formatValueWithMode is FormatValue with an explicit string-escaping mode.
+// NaN and infinities cannot be represented as numeric SQL literals.
+func formatValueWithMode(v driver.Value, mode stringEscapeMode) (string, error) {
 	if v == nil {
 		return "NULL", nil
 	}
@@ -143,6 +145,10 @@ func FormatValueWithMode(v driver.Value, mode StringEscapeMode) (string, error) 
 	case int64:
 		return strconv.FormatInt(val, 10), nil
 	case float64:
+		if math.IsNaN(val) || math.IsInf(val, 0) {
+			return "", &ProgrammingError{CubridError{Code: -1,
+				Message: "non-finite float64 parameters (NaN or infinity) are not supported"}}
+		}
 		return strconv.FormatFloat(val, 'g', -1, 64), nil
 	case string:
 		escaped, err := escapeString(val, mode)
@@ -178,7 +184,7 @@ func namedValueToValue(named []driver.NamedValue) []driver.Value {
 // for 0x1A (there is no MySQL-style \Z). Emitting either as a raw control byte
 // would corrupt the statement, so callers must use a []byte (X'..') parameter
 // for values that may contain these bytes.
-func escapeString(s string, mode StringEscapeMode) (string, error) {
+func escapeString(s string, mode stringEscapeMode) (string, error) {
 	if strings.IndexByte(s, 0x00) >= 0 {
 		return "", &ProgrammingError{CubridError{Code: -1,
 			Message: "string parameter contains a null byte (0x00), which CUBRID cannot store in a string literal; use a []byte parameter for binary data"}}

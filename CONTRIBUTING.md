@@ -100,7 +100,7 @@ go tool cover -func=coverage.out
 docker compose up -d
 
 # Set the connection URL
-export CUBRID_TEST_DSN="CUBRID:localhost:33000:testdb:::"
+export CUBRID_GO_TEST_DSN='cubrid://dba:@localhost:33000/testdb?autocommit=true'
 
 # Run integration tests
 go test -v -run Integration ./...
@@ -110,7 +110,8 @@ docker compose down
 ```
 
 The live tests connect to `cubrid://dba:@localhost:33000/testdb?autocommit=true` unless the
-test-only `CUBRID_GO_TEST_DSN` variable names another Go `cubrid://` URL. Each test creates its own
+test-only `CUBRID_GO_TEST_DSN` variable names another Go `cubrid://` URL. CI also sets the
+JDBC-style `CUBRID_TEST_DSN`; the Go integration helper does not read that variable. Each test creates its own
 tables named `go_test_<purpose>_<random hex>` with a plain `CREATE TABLE` and drops only those in
 `t.Cleanup`; it never drops or reuses a pre-existing table (such as a fixed `go_test_basic`), and a
 failing cleanup `DROP` fails the test.
@@ -159,6 +160,8 @@ Use the same decision labels for every PR, whether human-authored or AI-assisted
 - Code approval and GitHub Actions **run approval** are separate. `action_required`, pending, failed or stale required CI checks do not permit merge, even if a code review is approved. Confirm final-head CI, resolved blocking findings, applicable independent/security/integration requirements and the maintainer's merge decision before merging.
 
 See [AGENTS.md — PR review outcomes](AGENTS.md#pr-review-outcomes-common-decision-rules). Existing repository-specific branch, release, security and required-review safeguards continue to apply.
+
+This repository also follows the CUBRID Lab [PR review standard](https://github.com/cubrid-lab/.github/blob/main/docs/PR_REVIEW_STANDARD.md): check automated review results and reply to every review comment before merging, get an independent review for library code, public API, CI/publish workflows and release notes, and never approve your own PR. Where another rule in this guide asks for less, the standard applies.
 
 ## Pull Request Review and Merge Policy
 

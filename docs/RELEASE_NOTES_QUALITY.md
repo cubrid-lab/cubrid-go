@@ -14,6 +14,10 @@ Use this repository's own versioned `docs/releases/vX.Y.Z.md` descriptions as th
 
 The read-only CI gate checks Markdown structure, summaries, obvious duplicates, raw generated bullets and links. It cannot prove factual correctness, semantics, author identity or GitHub body equality; review these manually against the tagged code and release history.
 
-The current `sync-release-notes.yml` has **separate write privileges**. Do not assume passing this quality check grants permission to edit older GitHub Release bodies. Before any historical public-body sync, separately review the exact canonical note, back up the current remote body, check remote concurrency, update **body only** with explicit approval, and verify it by a fresh GitHub API read. Retain tag, published date, title, draft/prerelease status, assets and registry artifacts. This PR does not dispatch or change the existing publishing workflow.
+Historical release-note checks on push and manual dispatch validate the source with read-only permissions. Publication is a separate maintainer action.
+
+### Correct an existing public body
+
+Use the guarded single-tag procedure in [Historical release body repairs](HISTORICAL_RELEASE_BODY_REPAIRS.md) (`scripts/reconcile_historical_release_bodies.py`). It is read-only by default. Its apply mode pins the approved main commit, release ID and both body digests, writes a backup, re-reads the release for drift, sends only the body, preserves the tag ref and Latest designation, and verifies a fresh readback.
 
 Tracked in #80.

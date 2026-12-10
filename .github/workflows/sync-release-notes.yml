@@ -1,4 +1,4 @@
-name: Synchronize reviewed historical release notes
+name: Validate historical release notes
 
 on:
   push:
@@ -9,10 +9,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  sync:
+  validate:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -38,19 +38,3 @@ jobs:
                       assert not body.splitlines()[index + 1].startswith("  "), f"Wrapped list entry: {file}"
           print("Curated release notes validated.")
           PY
-      - name: Update only existing GitHub Release descriptions
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          for file in docs/releases/v*.md; do
-            tag=$(basename "$file" .md)
-            if ! gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
-              echo "::notice::No existing Release for $tag; no new tag or Release created."
-              continue
-            fi
-            gh release edit "$tag" --repo "$GH_REPO" --title "cubrid-go $tag" --notes-file "$file"
-            echo "Updated existing Release $tag"
-          done
