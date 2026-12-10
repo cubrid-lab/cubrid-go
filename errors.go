@@ -3,9 +3,16 @@ package cubrid
 import "fmt"
 
 // CubridError is the base error type returned by the CUBRID driver.
+// errors.As with a *CubridError target also finds the CubridError embedded
+// in IntegrityError, ProgrammingError and OperationalError.
 type CubridError struct {
 	Code    int
 	Message string
+	// Indicator says who reported a server error: -1 when the CAS (broker)
+	// reported it, -2 when the database server did. It is 0 for an error
+	// the driver produces itself. A CAS error code is not a database server
+	// error code, even when the numbers are equal.
+	Indicator int
 }
 
 func (e *CubridError) Error() string {
@@ -13,55 +20,62 @@ func (e *CubridError) Error() string {
 }
 
 // IntegrityError is raised for constraint violations
-// (unique key, foreign key, etc.).
+// (unique key, foreign key, NOT NULL).
 type IntegrityError struct{ CubridError }
+
+// Unwrap returns the embedded *CubridError, for errors.As.
+func (e *IntegrityError) Unwrap() error { return &e.CubridError }
 
 // ProgrammingError is raised for SQL syntax errors or missing objects.
 type ProgrammingError struct{ CubridError }
 
+// Unwrap returns the embedded *CubridError, for errors.As.
+func (e *ProgrammingError) Unwrap() error { return &e.CubridError }
+
 // OperationalError is raised for network or server-side operational issues.
 type OperationalError struct{ CubridError }
 
-// newError inspects the message and returns the most specific error type.
-func newError(code int32, message string) error {
-	base := CubridError{Code: int(code), Message: message}
-	msg := message
-	for _, kw := range []string{"unique", "duplicate", "foreign key", "constraint violation"} {
-		if containsCI(msg, kw) {
+// Unwrap returns the embedded *CubridError, for errors.As.
+func (e *OperationalError) Unwrap() error { return &e.CubridError }
+
+// dbmsErrorIndicator is the value a CAS reply puts in place of the result
+// code when the database server reported the error (the CAS uses -1).
+const dbmsErrorIndicator = -2
+
+// Database server error codes that newError classifies, with their names in
+// the CUBRID source (src/base/error_code.h). Only codes reported with the
+// database server indicator are classified: the CAS numbers its own errors
+// independently.
+var serverErrorKinds = map[int32]string{
+	-670:  "integrity",   // ER_BTREE_UNIQUE_FAILED: unique or primary key
+	-886:  "integrity",   // ER_UNIQUE_VIOLATION_WITHKEY
+	-922:  "integrity",   // ER_FK_INVALID: no parent row for the foreign key value
+	-924:  "integrity",   // ER_FK_RESTRICT: a child row restricts the update or delete
+	-631:  "integrity",   // ER_NULL_CONSTRAINT_VIOLATION: NULL into a NOT NULL column
+	-225:  "integrity",   // ER_OBJ_MISSING_NON_NULL_ASSIGN: no value for a NOT NULL column
+	-1063: "integrity",   // ER_SM_ATTR_NOT_NULL: NOT NULL added over existing NULLs
+	-493:  "programming", // ER_PT_SYNTAX (also reports an unknown table)
+	-494:  "programming", // ER_PT_SEMANTIC
+	-64:   "programming", // ER_LC_UNKNOWN_CLASSNAME
+	-273:  "programming", // ER_SM_NO_INDEX
+	-503:  "programming", // ER_TR_TRIGGER_NOT_FOUND
+	-773:  "programming", // ER_QPROC_SERIAL_NOT_FOUND
+	-894:  "programming", // ER_SP_NOT_EXIST
+}
+
+// newError returns the error for a CAS error reply: indicator is the value
+// the reply has in place of the result code. The type is chosen from the
+// indicator and the error code, never from the message, which the server may
+// localize and which can quote user data.
+func newError(indicator, code int32, message string) error {
+	base := CubridError{Code: int(code), Message: message, Indicator: int(indicator)}
+	if indicator == dbmsErrorIndicator {
+		switch serverErrorKinds[code] {
+		case "integrity":
 			return &IntegrityError{base}
-		}
-	}
-	for _, kw := range []string{"syntax", "unknown class", "does not exist", "not found"} {
-		if containsCI(msg, kw) {
+		case "programming":
 			return &ProgrammingError{base}
 		}
 	}
 	return &base
-}
-
-func containsCI(s, sub string) bool {
-	return len(s) >= len(sub) && indexCI(s, sub) >= 0
-}
-
-func indexCI(s, sub string) int {
-	sLow := toLower(s)
-	subLow := toLower(sub)
-	for i := 0; i <= len(sLow)-len(subLow); i++ {
-		if sLow[i:i+len(subLow)] == subLow {
-			return i
-		}
-	}
-	return -1
-}
-
-func toLower(s string) string {
-	b := make([]byte, len(s))
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		b[i] = c
-	}
-	return string(b)
 }

@@ -238,7 +238,7 @@ func (c *conn) recv() ([]byte, error) {
 	// The second bound only matters where int is 32 bits wide.
 	if int64(dataLen) > maxResponseLength || int64(dataLen) > int64(math.MaxInt)-SizeCASInfo {
 		return nil, fmt.Errorf("%w: DATA_LENGTH %d exceeds the maximum response size of %d bytes",
-			errMalformedReply, dataLen, maxResponseLength)
+			newMalformedReplyError(), dataLen, maxResponseLength)
 	}
 
 	// CUBRID wire: [DATA_LENGTH][CAS_INFO (4 bytes)][body (DATA_LENGTH bytes)]
