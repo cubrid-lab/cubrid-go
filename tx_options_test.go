@@ -30,11 +30,12 @@ func (w *writeRecordingConn) SetReadDeadline(time.Time) error  { return nil }
 func (w *writeRecordingConn) SetWriteDeadline(time.Time) error { return nil }
 
 func TestBeginTxRejectsUnsupportedOptions(t *testing.T) {
+	// Only read committed and repeatable read are honored (#106). CUBRID
+	// 11.x serializable behaves as repeatable read, so it is rejected
+	// rather than silently weakened.
 	levels := []sql.IsolationLevel{
 		sql.LevelReadUncommitted,
-		sql.LevelReadCommitted,
 		sql.LevelWriteCommitted,
-		sql.LevelRepeatableRead,
 		sql.LevelSnapshot,
 		sql.LevelSerializable,
 		sql.LevelLinearizable,
@@ -45,16 +46,17 @@ func TestBeginTxRejectsUnsupportedOptions(t *testing.T) {
 		want string
 	}{
 		{"read only", driver.TxOptions{ReadOnly: true}, "read-only transactions"},
-		{"level and read only", driver.TxOptions{Isolation: driver.IsolationLevel(sql.LevelSerializable), ReadOnly: true}, "non-default isolation level"},
-		{"out of range level", driver.TxOptions{Isolation: driver.IsolationLevel(99)}, "non-default isolation level"},
-		{"negative level", driver.TxOptions{Isolation: driver.IsolationLevel(-1)}, "non-default isolation level"},
+		{"supported level and read only", driver.TxOptions{Isolation: driver.IsolationLevel(sql.LevelRepeatableRead), ReadOnly: true}, "read-only transactions"},
+		{"level and read only", driver.TxOptions{Isolation: driver.IsolationLevel(sql.LevelSerializable), ReadOnly: true}, "does not support isolation level Serializable"},
+		{"out of range level", driver.TxOptions{Isolation: driver.IsolationLevel(99)}, "does not support isolation level IsolationLevel(99)"},
+		{"negative level", driver.TxOptions{Isolation: driver.IsolationLevel(-1)}, "does not support isolation level"},
 	}
 	for _, l := range levels {
 		cases = append(cases, struct {
 			name string
 			opts driver.TxOptions
 			want string
-		}{l.String(), driver.TxOptions{Isolation: driver.IsolationLevel(l)}, "non-default isolation level"})
+		}{l.String(), driver.TxOptions{Isolation: driver.IsolationLevel(l)}, "cubrid: driver does not support isolation level " + l.String()})
 	}
 
 	for _, tc := range cases {
@@ -112,7 +114,7 @@ func TestDBBeginTxRejectsUnsupportedOptions(t *testing.T) {
 		t.Fatalf("ReadOnly: got %v", err)
 	}
 	if _, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable}); err == nil ||
-		!strings.Contains(err.Error(), "non-default isolation level") {
+		!strings.Contains(err.Error(), "does not support isolation level Serializable") {
 		t.Fatalf("Serializable: got %v", err)
 	}
 	tx, err := db.BeginTx(ctx, nil)

@@ -52,6 +52,15 @@ type fakeCAS struct {
 	// autoCommits records the autocommit flag of each PREPARE_AND_EXECUTE
 	// request, in order.
 	autoCommits []bool
+	// isolation is the level GET_DB_PARAMETER reports (0 means read
+	// committed, 4). SET_DB_PARAMETER does not change it.
+	isolation int32
+	// dropAfterSetSession makes that session (numbered from 1) close its
+	// socket right after it answers SET_DB_PARAMETER, as a CAS released by
+	// the broker between two requests does.
+	dropAfterSetSession int
+	// setErrorSession makes that session reject SET_DB_PARAMETER.
+	setErrorSession int
 }
 
 func newFakeCAS(t *testing.T) *fakeCAS {
@@ -227,6 +236,30 @@ func (f *fakeCAS) serve(session int, nc net.Conn) {
 		case FuncConClose:
 			f.record(name + " CON_CLOSE")
 			return
+		case FuncGetDbParameter:
+			f.record(name + " GET_DB_PARAMETER")
+			level := f.isolation
+			if level == 0 {
+				level = cubridIsolationReadCommitted
+			}
+			w := newPacketWriter()
+			w.writeInt(0)
+			w.writeInt(level)
+			reply = outTranPacket(w.toBytes())
+		case FuncSetDbParameter:
+			f.record(fmt.Sprintf("%s SET_DB_PARAMETER %d", name, int32(binary.BigEndian.Uint32(body[12:16]))))
+			reply = outTranPacket([]byte{0, 0, 0, 0})
+			if session == f.setErrorSession {
+				w := newPacketWriter()
+				w.writeInt(-1)
+				w.writeInt(-1157)
+				w.writeRawBytes([]byte("rejected\x00"))
+				reply = outTranPacket(w.toBytes())
+			}
+			if session == f.dropAfterSetSession {
+				_, _ = nc.Write(reply)
+				return
+			}
 		default:
 			f.record(fmt.Sprintf("%s FC%d", name, fc))
 			reply = simpleResponsePacket(0)
