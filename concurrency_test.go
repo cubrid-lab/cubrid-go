@@ -258,7 +258,16 @@ func TestRowsClosedByCancelWhileNextReconnects(t *testing.T) {
 	if _, err := db.Exec("UPDATE t SET v = 1"); err != nil {
 		t.Fatalf("Exec after the canceled result set: %v", err)
 	}
-	f.waitFor("s2 PREPARE_AND_EXECUTE UPDATE t SET v = 1")
+	// The UPDATE reached a later session: the second one, or a third when
+	// the cancellation interrupted the reconnect, which retires that
+	// connection (Next honors the query's context).
+	updated := false
+	for _, e := range f.entries() {
+		updated = updated || (!strings.HasPrefix(e, "s1 ") && strings.HasSuffix(e, " PREPARE_AND_EXECUTE UPDATE t SET v = 1"))
+	}
+	if !updated {
+		t.Fatalf("no later session received the UPDATE; log: %q", f.entries())
+	}
 	for _, e := range f.entries() {
 		if strings.Contains(e, "unknown handle") || (!strings.HasPrefix(e, "s1 ") &&
 			(strings.Contains(e, " FETCH ") || strings.Contains(e, " CLOSE_REQ SELECT"))) {

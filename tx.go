@@ -45,6 +45,13 @@ func (t *tx) Rollback() error { return t.end(TxRollback) }
 // state is unknown and the session may still hold an open transaction. The
 // connection is retired so database/sql (via IsValid) never hands it to
 // another caller.
+//
+// Commit and Rollback have no context, and database/sql also calls Rollback
+// on its own goroutine when the transaction's context ends. END_TRAN is
+// bounded by the DSN timeout (when set), so a CAS that stops answering cannot
+// hold the connection forever. Without a complete reply in time, whether the
+// transaction committed is unknown: roundTrip retires the connection and
+// returns an error that says so, never success and never driver.ErrBadConn.
 func (t *tx) end(kind byte) error {
 	c := t.conn
 	c.mu.Lock()
@@ -52,7 +59,15 @@ func (t *tx) end(kind byte) error {
 
 	c.autoCommit = c.defaultAutoCommit
 	c.txIsolation = 0
-	resp, err := c.sendAndRecv(WriteEndTran(kind, c.casInfo))
+	if err := c.checkReconnect(); err != nil {
+		return err
+	}
+	// Armed after checkReconnect, which may have replaced the socket.
+	if c.timeout > 0 {
+		_ = c.setSocketDeadline(time.Now().Add(c.timeout))
+		defer func() { _ = c.setSocketDeadline(time.Time{}) }()
+	}
+	resp, err := c.roundTrip(WriteEndTran(kind, c.casInfo))
 	if err != nil {
 		return err
 	}

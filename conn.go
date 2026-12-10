@@ -1000,6 +1000,7 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []driver.Nam
 
 	r := &rows{
 		conn:         c,
+		ctx:          ctx,
 		generation:   gen,
 		queryHandle:  res.QueryHandle,
 		columns:      res.Columns,
