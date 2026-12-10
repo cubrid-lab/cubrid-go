@@ -18,6 +18,7 @@ package cubrid
 import (
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -73,7 +74,10 @@ type config struct {
 func parseDSN(dsn string) (*config, error) {
 	u, err := url.Parse(dsn)
 	if err != nil {
-		return nil, fmt.Errorf("cubrid: invalid DSN %q: %w", dsn, err)
+		// Neither the DSN nor the *url.Error is included: both can repeat
+		// the password, and so can the reason (for example `invalid port
+		// ":<part of the password>" after host`).
+		return nil, errors.New("cubrid: invalid DSN: cannot parse as a URL")
 	}
 
 	if u.Scheme != "cubrid" {
@@ -93,7 +97,14 @@ func parseDSN(dsn string) (*config, error) {
 	if portStr := u.Port(); portStr != "" {
 		p, err := strconv.Atoi(portStr)
 		if err != nil {
-			return nil, fmt.Errorf("cubrid: invalid port %q: %w", portStr, err)
+			// The port text is not included: a password containing "/"
+			// is parsed as host and port. url.Parse accepts only digits,
+			// so Atoi fails only when the value is out of range.
+			var numErr *strconv.NumError
+			if errors.As(err, &numErr) {
+				err = numErr.Err
+			}
+			return nil, fmt.Errorf("cubrid: invalid port: %w", err)
 		}
 		cfg.port = p
 	}

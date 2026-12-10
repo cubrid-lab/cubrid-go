@@ -94,10 +94,18 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s]
 
 | Condition | Error |
 |:----------|:------|
-| Invalid URL syntax | `cubrid: invalid DSN "...": <parse error>` |
+| Invalid URL syntax | `cubrid: invalid DSN: cannot parse as a URL` |
 | Wrong scheme (not `cubrid://`) | `cubrid: DSN scheme must be 'cubrid', got "..."` |
-| Invalid port number | `cubrid: invalid port "...": <parse error>` |
+| Port number out of range | `cubrid: invalid port: value out of range` |
+| Invalid `autocommit` value | `cubrid: invalid autocommit "...": <parse error>` |
+| Invalid `timeout` value | `cubrid: invalid timeout "...": <parse error>` |
 | Missing database name | `cubrid: database name is required in DSN` |
+
+DSN errors do not include the DSN text or its password. An invalid URL error
+does not wrap the `*url.Error` from `net/url`, because that error and its reason can
+repeat parts of the DSN, including the password; `errors.As` with a
+`*url.Error` target returns false. An out-of-range port error wraps
+`strconv.ErrRange`.
 
 ---
 

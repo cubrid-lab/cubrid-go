@@ -1,6 +1,9 @@
 package cubrid
 
 import (
+	"errors"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -79,5 +82,87 @@ func TestParseDSN_Options(t *testing.T) {
 				t.Errorf("timeout = %v, want %v", cfg.timeout, tt.wantTimeout)
 			}
 		})
+	}
+}
+
+func TestParseDSN_InvalidDSNDoesNotLeakPassword(t *testing.T) {
+	tests := []struct {
+		name          string
+		dsn           string
+		secret        string
+		wantErrPrefix string
+	}{
+		{
+			name:          "invalid escape in password",
+			dsn:           "cubrid://dba:s3cr%zz3t-pass@localhost:33000/testdb",
+			secret:        "s3cr%zz3t-pass",
+			wantErrPrefix: "cubrid: invalid DSN",
+		},
+		{
+			name:          "slash in password moves it into the port",
+			dsn:           "cubrid://dba:s3cr3t/pass@localhost:33000/testdb",
+			secret:        "s3cr3t",
+			wantErrPrefix: "cubrid: invalid DSN",
+		},
+		{
+			name:          "space in password",
+			dsn:           "cubrid://dba:s3cr3t pass@localhost:33000/testdb",
+			secret:        "s3cr3t pass",
+			wantErrPrefix: "cubrid: invalid DSN",
+		},
+		{
+			name:          "control character in password",
+			dsn:           "cubrid://dba:s3cr3t\npass@localhost:33000/testdb",
+			secret:        "s3cr3t",
+			wantErrPrefix: "cubrid: invalid DSN",
+		},
+		{
+			name:          "unclosed IPv6 host",
+			dsn:           "cubrid://dba:s3cr3t-pass@[::1/testdb",
+			secret:        "s3cr3t-pass",
+			wantErrPrefix: "cubrid: invalid DSN",
+		},
+		{
+			name:          "digit-only password moved into an out-of-range port",
+			dsn:           "cubrid://dba:98765432109876543210/x@localhost:33000/testdb",
+			secret:        "98765432109876543210",
+			wantErrPrefix: "cubrid: invalid port",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := parseDSN(tt.dsn)
+			if err == nil {
+				t.Fatalf("parseDSN error = nil, want error with prefix %q", tt.wantErrPrefix)
+			}
+			if !strings.HasPrefix(err.Error(), tt.wantErrPrefix) {
+				t.Fatalf("parseDSN error = %q, want prefix %q", err.Error(), tt.wantErrPrefix)
+			}
+			// Check every error in the chain, so a caller that unwraps
+			// the error and logs an inner one cannot leak the password.
+			for e := err; e != nil; e = errors.Unwrap(e) {
+				if strings.Contains(e.Error(), tt.secret) {
+					t.Fatalf("parseDSN error chain leaked the password: %q", e.Error())
+				}
+			}
+			var urlErr *url.Error
+			if errors.As(err, &urlErr) {
+				t.Fatalf("parseDSN error wraps *url.Error %q, which echoes the DSN", urlErr.Error())
+			}
+		})
+	}
+}
+
+func TestParseDSN_OutOfRangePortKeepsErrRange(t *testing.T) {
+	_, err := parseDSN("cubrid://dba@localhost:98765432109876543210/testdb")
+	if err == nil {
+		t.Fatal("parseDSN error = nil, want out-of-range port error")
+	}
+	if got, want := err.Error(), "cubrid: invalid port: value out of range"; got != want {
+		t.Fatalf("parseDSN error = %q, want %q", got, want)
+	}
+	if !errors.Is(err, strconv.ErrRange) {
+		t.Fatalf("parseDSN error %q does not wrap strconv.ErrRange", err)
 	}
 }
