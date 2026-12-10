@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"strconv"
 	"strings"
@@ -201,22 +202,75 @@ func (c *conn) send(data []byte) error {
 	return err
 }
 
+// maxResponseLength is the largest reply body a DATA_LENGTH header may
+// declare. The CAS writes DATA_LENGTH as a signed 32-bit INT (as the request
+// side does, see maxRequestPayload), so a larger value is not a length a CAS
+// can send. It is a variable only so tests can lower it; production never
+// changes it.
+var maxResponseLength int64 = math.MaxInt32
+
+// recvChunk is the size of the first buffer for a large reply. A reply up to
+// this size is read into one exact buffer, as before. A larger one starts
+// with recvChunk bytes, and the buffer doubles (up to the declared length)
+// only when it is full. So no buffer recv allocates is more than twice the
+// bytes that have arrived (while growing, the old one is copied into the new
+// one before it is released), a DATA_LENGTH that the peer never sends cannot make recv
+// allocate it, and a large reply is copied only O(log n) times.
+const recvChunk = 1 << 20
+
 // recv reads a length-framed response: 4-byte DATA_LENGTH, then CAS_INFO + body.
+// A DATA_LENGTH above maxResponseLength is rejected before anything is
+// allocated for it.
 func (c *conn) recv() ([]byte, error) {
 	lenBuf := make([]byte, SizeDataLength)
 	if _, err := io.ReadFull(c.socket, lenBuf); err != nil {
 		return nil, err
 	}
-	dataLen := int(binary.BigEndian.Uint32(lenBuf))
+	dataLen := binary.BigEndian.Uint32(lenBuf)
+	// The second bound only matters where int is 32 bits wide.
+	if int64(dataLen) > maxResponseLength || int64(dataLen) > int64(math.MaxInt)-SizeCASInfo {
+		return nil, fmt.Errorf("%w: DATA_LENGTH %d exceeds the maximum response size of %d bytes",
+			errMalformedReply, dataLen, maxResponseLength)
+	}
 
 	// CUBRID wire: [DATA_LENGTH][CAS_INFO (4 bytes)][body (DATA_LENGTH bytes)]
 	// Read CAS_INFO + body together.
-	totalLen := dataLen + SizeCASInfo
-	data := make([]byte, totalLen)
-	if _, err := io.ReadFull(c.socket, data); err != nil {
-		return nil, err
+	totalLen := int(dataLen) + SizeCASInfo
+	if totalLen <= recvChunk {
+		data := make([]byte, totalLen)
+		if _, err := io.ReadFull(c.socket, data); err != nil {
+			return nil, err
+		}
+		return data, nil
+	}
+	data := make([]byte, 0, recvChunk)
+	for len(data) < totalLen {
+		if len(data) == cap(data) {
+			// cap + min(cap, rest) cannot overflow a 32-bit int.
+			grown := make([]byte, len(data), cap(data)+min(cap(data), totalLen-cap(data)))
+			copy(grown, data)
+			data = grown
+		}
+		read, err := io.ReadFull(c.socket, data[len(data):cap(data)])
+		data = data[:len(data)+read]
+		if err != nil {
+			return nil, err
+		}
 	}
 	return data, nil
+}
+
+// replyErr retires the connection when err reports a malformed reply (see
+// errMalformedReply) and returns err. The reply was read in full, but a CAS
+// that sends lengths or counts its reply cannot hold is in an unknown state,
+// and the outcome of the request is unknown, so the session must not be
+// reused; as for a lost reply, the error is not driver.ErrBadConn. The
+// caller holds c.mu.
+func (c *conn) replyErr(err error) error {
+	if errors.Is(err, errMalformedReply) {
+		c.retireTransport()
+	}
+	return err
 }
 
 // sendAndRecv sends data and returns the framed response.
@@ -281,6 +335,10 @@ func (c *conn) roundTrip(data []byte) ([]byte, error) {
 				written, len(data), writeErr)}}
 	}
 	resp, err := c.recv()
+	if errors.Is(err, errMalformedReply) {
+		c.retireTransport()
+		return nil, fmt.Errorf("%w; execution outcome unknown and unsafe to retry", err)
+	}
 	if err != nil {
 		c.retireTransport()
 		return nil, &OperationalError{CubridError{Code: -1,
@@ -472,7 +530,7 @@ func (c *conn) closeQueryHandle(qh int, gen uint64) {
 	if err != nil {
 		return // best-effort: ignore stale handles and network errors
 	}
-	_ = ParseSimpleResponse(resp)
+	_ = c.replyErr(ParseSimpleResponse(resp))
 }
 
 // execSQL runs a complete SQL string via PrepareAndExecute (FC=41).
@@ -483,7 +541,11 @@ func (c *conn) execSQL(sql string) (*PrepareAndExecuteResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ParsePrepareAndExecute(resp, c.protoVer)
+	res, err := ParsePrepareAndExecute(resp, c.protoVer)
+	if err != nil {
+		return nil, c.replyErr(err)
+	}
+	return res, nil
 }
 
 // ensureStringEscapeModeLocked negotiates the server's no_backslash_escapes
@@ -664,7 +726,7 @@ func (c *conn) prepareLocked(query string) (driver.Stmt, error) {
 	}
 	res, err := ParsePrepare(resp)
 	if err != nil {
-		return nil, err
+		return nil, c.replyErr(err)
 	}
 
 	return &stmt{
@@ -781,9 +843,15 @@ func (c *conn) Ping(ctx context.Context) error {
 		if errors.Is(err, driver.ErrBadConn) {
 			return err
 		}
-		return fmt.Errorf("%w: cubrid ping: %v", driver.ErrBadConn, err)
+		return fmt.Errorf("%w: cubrid ping: %w", driver.ErrBadConn, err)
 	}
 	_, err = ParseGetDbVersion(resp)
+	if errors.Is(err, errMalformedReply) {
+		// The session cannot be used; GET_DB_VERSION changed nothing, so
+		// ErrBadConn is safe here as for a lost reply (see above).
+		c.retireTransport()
+		return fmt.Errorf("%w: cubrid ping: %w", driver.ErrBadConn, err)
+	}
 	return err
 }
 
@@ -934,5 +1002,6 @@ func (c *conn) ServerVersion() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return ParseGetDbVersion(resp)
+	version, err := ParseGetDbVersion(resp)
+	return version, c.replyErr(err)
 }

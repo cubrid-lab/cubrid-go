@@ -10,6 +10,7 @@ Common issues and solutions when using cubrid-go.
   - [Connection timeout](#connection-timeout)
   - [dial CAS error after broker handshake](#dial-cas-error-after-broker-handshake)
   - [Database name is required](#database-name-is-required)
+  - [`malformed CAS reply` error](#malformed-cas-reply-error)
   - [Prepared statement fails after a broker restart](#prepared-statement-fails-after-a-broker-restart)
 - [Query Issues](#query-issues)
   - [Expected N bind args, got M](#expected-n-bind-args-got-m)
@@ -161,6 +162,41 @@ use a fresh connection.
 The failure classification is covered by fake-CAS regression tests and
 the regular integration matrix; a genuine interrupted write on a live
 broker is still a separate failure-injection test.
+
+### `malformed CAS reply` error
+
+Symptoms: a query, `rows.Next()`, `Commit`, `Rollback`, `Ping` or the first
+connection of a `*sql.DB` returns an error containing `malformed CAS reply`, for example
+`column count -1 ... does not fit the ... bytes remaining` or
+`DATA_LENGTH ... exceeds the maximum response size`.
+
+The driver checks the lengths and counts in a CAS reply against the bytes the
+reply actually holds before it allocates or slices anything, and rejects a
+reply header that declares more than 2,147,483,647 bytes (the CAS writes the
+length as a signed 32-bit integer). One exception: a fixed-size value (for
+example an INTEGER, DOUBLE or DATE) is read at its type's size, and the size
+the reply declares for it is not compared with that. A reply that fails these
+checks comes from a broken or incompatible CAS, a proxy that corrupted the
+stream, or something that is not a CUBRID broker on that port.
+
+For a reply to a query, `rows.Next()`, `Commit` or `Rollback`, the driver
+returns an error that `errors.As` matches as `*OperationalError`, and retires
+the physical connection. It does not return `driver.ErrBadConn`, because the
+request had already been sent and its outcome is unknown (see above). A pooled `*sql.DB` call then uses a new connection for the next
+operation. A reserved connection stays bound to the retired one: further calls
+on that `*sql.Conn` or `*sql.Tx` fail, so close the `*sql.Conn` (or end the
+`*sql.Tx`) and take a new one from the pool. `Ping`, which changes nothing on
+the server, returns an error matching `driver.ErrBadConn`.
+
+A malformed reply to the `CHECK_CAS` probe that the driver sends before a
+request when the CAS reported its transaction finished is handled differently: the driver treats it
+as a dead CAS and opens a new CAS session on the same connection, as it does
+for a CAS that dropped the session. Nothing is reported if that succeeds;
+if it fails, the error describes the failed reconnect, not a malformed reply.
+
+Check that the DSN points at a CUBRID broker port and that nothing between the
+client and the broker rewrites traffic. If it persists against a real broker,
+report it with the broker version and the failing statement.
 
 ### Prepared statement fails after a broker restart
 
