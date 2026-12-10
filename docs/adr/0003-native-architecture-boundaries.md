@@ -1,6 +1,6 @@
 # ADR 0003: Native CUBRID architecture boundaries
 
-- **Status:** Proposed
+- **Status:** Proposed. **Superseded in part (2026-12-10):** the GORM-ownership decision below (making `gorm-cubrid` the canonical GORM owner) is no longer pursued. GORM support stays in this repository as the separate Go module `github.com/cubrid-lab/cubrid-go/dialector`; see [GORM.md](../GORM.md) and [RELEASE_PROCESS.md](../RELEASE_PROCESS.md#the-gorm-dialector-module). The rest of this ADR is unchanged, and the text below is kept as written for history.
 - **Date:** 2026-11-07
 - **Prerequisite:** Approval and merge of this repository's release policy ADR in its earlier release-policy PR
 - **Decision scope:** Go database/sql driver boundaries and GORM ownership

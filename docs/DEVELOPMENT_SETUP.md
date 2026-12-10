@@ -15,6 +15,7 @@ go version
 go mod download
 go vet ./...
 go test -short ./...
+(cd dialector && go vet ./... && go test -short ./...)
 ```
 
 Optional checks: `go test -race -short ./...`, `go build ./...`, `make doctor`. Avoid `make check` as a **read-only** setup check: the current target depends on `make fmt` which invokes `gofmt -w .` and rewrites files. For a nonmutating formatting check, inspect `gofmt -l .` output; run a formatter deliberately when implementing code.
@@ -41,12 +42,12 @@ Use a disposable test DB only. Ordinary CI runs the integration tests against a 
 
 ## Integration with the ORM and distribution
 
-`cubrid-go` owns `database/sql` CAS communication, while `gorm-cubrid` is the proposed canonical GORM dialect. Avoid adding more GORM logic to the core driver before the compatibility migration is decided. External consumer tests must use the **actual module import path**, including the repository/module mismatch; Go v2+ requires `/v2`.
+`cubrid-go` owns `database/sql` CAS communication, and GORM support is the separate module `github.com/cubrid-lab/cubrid-go/dialector` in the `dialector/` directory. Keep GORM code and dependencies out of the root module. External consumer tests must use the **actual module import path**, including the repository/module mismatch; Go v2+ requires `/v2`.
 
 ## Setup readiness criteria
 
 - [ ] Go toolchain and module dependencies resolve on a clean checkout, without forced `go mod tidy` changes.
-- [ ] `go vet`, unit tests and relevant race check succeed, with evidence.
+- [ ] `go vet`, unit tests (root and `dialector/` modules) and relevant race check succeed, with evidence.
 - [ ] CUBRID broker and real integration case count are documented separately; no skipped cases reported as passes.
 - [ ] Existing module path identity is understood before any change.
 - [ ] [Design sign-off PR #61](https://github.com/cubrid-lab/cubrid-go/pull/61), [real DB test issue #63](https://github.com/cubrid-lab/cubrid-go/issues/63) and [release policy](RELEASE_POLICY.md) remain the next gates.
