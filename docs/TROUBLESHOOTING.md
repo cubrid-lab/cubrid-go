@@ -424,12 +424,12 @@ db.QueryRow("SELECT content FROM docs WHERE id = ?", 1).Scan(&content)
 
 ### SET/MULTISET/SEQUENCE columns
 
-The driver does not decode collection values yet
-([#104](https://github.com/cubrid-lab/cubrid-go/issues/104)). It records a
-collection column as its element type, so reading a collection of numbers or
-dates fails with a `malformed CAS reply` error, and a collection of strings is
-returned as its encoded bytes, not as a readable string. CUBRID cannot cast a
-collection to a string, but `TABLE()` returns its elements as rows:
+The driver does not decode collection values yet. `ColumnTypeDatabaseTypeName`
+reports `SET`, `MULTISET` or `SEQUENCE`, and reading a value returns
+`cubrid: column "tags": SET values are not supported yet`; the connection
+stays usable. A collection literal such as `{1,2,3}` is a `SEQUENCE`. CUBRID
+cannot cast a collection to a string, but `TABLE()` returns its elements as
+rows:
 
 ```go
 rows, err := db.Query(`SELECT p.id, t.tag FROM products p, TABLE(p.tags) AS t(tag) WHERE p.id = ?`, 1)
