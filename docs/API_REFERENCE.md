@@ -95,17 +95,24 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s]
 | Condition | Error |
 |:----------|:------|
 | Invalid URL syntax | `cubrid: invalid DSN: cannot parse as a URL` |
+| Database name contains `@` | `cubrid: invalid DSN: database name contains "@"; percent-encode special characters in the password` |
 | Wrong scheme (not `cubrid://`) | `cubrid: DSN scheme must be 'cubrid', got "..."` |
 | Port number out of range | `cubrid: invalid port: value out of range` |
-| Invalid `autocommit` value | `cubrid: invalid autocommit "...": <parse error>` |
-| Invalid `timeout` value | `cubrid: invalid timeout "...": <parse error>` |
+| Invalid `autocommit` value | `cubrid: invalid autocommit: invalid syntax` |
+| Invalid `timeout` value | `cubrid: invalid timeout: not a duration such as 30s` |
 | Missing database name | `cubrid: database name is required in DSN` |
 
-DSN errors do not include the DSN text or its password. An invalid URL error
-does not wrap the `*url.Error` from `net/url`, because that error and its reason can
-repeat parts of the DSN, including the password; `errors.As` with a
-`*url.Error` target returns false. An out-of-range port error wraps
-`strconv.ErrRange`.
+These errors do not include the password, and only the wrong-scheme error
+quotes part of the DSN (the scheme). Percent-encode special characters in the
+password (for example `/` as `%2F`, `?` as `%3F`, `#` as `%23`):
+unescaped, they move part of the password into the host, port, database name
+or options.
+
+Error chains: the invalid URL error does not wrap the `*url.Error` from
+`net/url`, because that error and its reason can repeat parts of the DSN;
+`errors.As` with a `*url.Error` target returns false. The port and
+`autocommit` errors wrap `strconv.ErrRange` and `strconv.ErrSyntax` but no
+longer a `*strconv.NumError`, which quotes the value.
 
 ---
 

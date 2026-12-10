@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -97,9 +98,10 @@ func parseDSN(dsn string) (*config, error) {
 	if portStr := u.Port(); portStr != "" {
 		p, err := strconv.Atoi(portStr)
 		if err != nil {
-			// The port text is not included: a password containing "/"
-			// is parsed as host and port. url.Parse accepts only digits,
-			// so Atoi fails only when the value is out of range.
+			// The port text is not included: with an unescaped "/" in the
+			// password, "user:password" is parsed as host and port.
+			// url.Parse accepts only digits, so Atoi fails only when the
+			// value is out of range.
 			var numErr *strconv.NumError
 			if errors.As(err, &numErr) {
 				err = numErr.Err
@@ -113,24 +115,33 @@ func parseDSN(dsn string) (*config, error) {
 	if len(u.Path) > 1 {
 		cfg.database = u.Path[1:]
 	}
+	// A database name cannot contain "@". It gets one when an unescaped
+	// "/" in a digit-only password makes "user:password" the host and
+	// port; dialing that address would put the password in the error.
+	if strings.Contains(cfg.database, "@") {
+		return nil, errors.New(`cubrid: invalid DSN: database name contains "@"; percent-encode special characters in the password`)
+	}
 
 	if u.User != nil {
 		cfg.user = u.User.Username()
 		cfg.password, _ = u.User.Password()
 	}
 
+	// The option values are not included in errors: with an unescaped
+	// "?" in a password that starts with digits, the rest of the password
+	// is parsed as the query string.
 	q := u.Query()
 	if v := q.Get("autocommit"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
-			return nil, fmt.Errorf("cubrid: invalid autocommit %q: %w", v, err)
+			return nil, fmt.Errorf("cubrid: invalid autocommit: %w", strconv.ErrSyntax)
 		}
 		cfg.autoCommit = b
 	}
 	if v := q.Get("timeout"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil {
-			return nil, fmt.Errorf("cubrid: invalid timeout %q: %w", v, err)
+			return nil, errors.New("cubrid: invalid timeout: not a duration such as 30s")
 		}
 		cfg.timeout = d
 	}

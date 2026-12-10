@@ -123,6 +123,30 @@ func TestParseDSN_InvalidDSNDoesNotLeakPassword(t *testing.T) {
 			wantErrPrefix: "cubrid: invalid DSN",
 		},
 		{
+			name:          "hash in password",
+			dsn:           "cubrid://dba:s3cr3t#pass@localhost:33000/testdb",
+			secret:        "s3cr3t",
+			wantErrPrefix: "cubrid: invalid DSN",
+		},
+		{
+			name:          "question mark after digits moves the password into the timeout option",
+			dsn:           "cubrid://dba:1?timeout=s3cr3t-pass@localhost:33000/testdb",
+			secret:        "s3cr3t-pass",
+			wantErrPrefix: "cubrid: invalid timeout",
+		},
+		{
+			name:          "question mark after digits moves the password into the autocommit option",
+			dsn:           "cubrid://dba:1?autocommit=s3cr3t-pass@localhost:33000/testdb",
+			secret:        "s3cr3t-pass",
+			wantErrPrefix: "cubrid: invalid autocommit",
+		},
+		{
+			name:          "slash after digit-only password moves the rest into the database name",
+			dsn:           "cubrid://dba:12345/s3cr3t-pass@localhost:33000/testdb",
+			secret:        "s3cr3t-pass",
+			wantErrPrefix: "cubrid: invalid DSN",
+		},
+		{
 			name:          "digit-only password moved into an out-of-range port",
 			dsn:           "cubrid://dba:98765432109876543210/x@localhost:33000/testdb",
 			secret:        "98765432109876543210",
@@ -164,5 +188,18 @@ func TestParseDSN_OutOfRangePortKeepsErrRange(t *testing.T) {
 	}
 	if !errors.Is(err, strconv.ErrRange) {
 		t.Fatalf("parseDSN error %q does not wrap strconv.ErrRange", err)
+	}
+}
+
+func TestParseDSN_InvalidAutocommitKeepsErrSyntax(t *testing.T) {
+	_, err := parseDSN("cubrid://dba@localhost:33000/testdb?autocommit=flase")
+	if err == nil {
+		t.Fatal("parseDSN error = nil, want invalid autocommit error")
+	}
+	if got, want := err.Error(), "cubrid: invalid autocommit: invalid syntax"; got != want {
+		t.Fatalf("parseDSN error = %q, want %q", got, want)
+	}
+	if !errors.Is(err, strconv.ErrSyntax) {
+		t.Fatalf("parseDSN error %q does not wrap strconv.ErrSyntax", err)
 	}
 }
