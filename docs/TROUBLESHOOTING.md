@@ -173,11 +173,15 @@ connection of a `*sql.DB` returns an error containing `malformed CAS reply`, for
 The driver checks the lengths and counts in a CAS reply against the bytes the
 reply actually holds before it allocates or slices anything, and rejects a
 reply header that declares more than 2,147,483,647 bytes (the CAS writes the
-length as a signed 32-bit integer). One exception: a fixed-size value (for
-example an INTEGER, DOUBLE or DATE) is read at its type's size, and the size
-the reply declares for it is not compared with that. A reply that fails these
+length as a signed 32-bit integer). Each value in a result row is read at
+exactly the size the reply declares for it; a value whose size does not fit
+its column type (for example an INTEGER that is not 4 bytes) fails the reply,
+so it cannot shift the columns after it. A reply that fails these
 checks comes from a broken or incompatible CAS, a proxy that corrupted the
-stream, or something that is not a CUBRID broker on that port.
+stream, or something that is not a CUBRID broker on that port. A query that
+returns a `SET`, `MULTISET` or `SEQUENCE` column also fails this way, because
+the driver cannot decode collections yet
+([#104](https://github.com/cubrid-lab/cubrid-go/issues/104)).
 
 For a reply to a query, `rows.Next()`, `Commit` or `Rollback`, the driver
 returns an error that `errors.As` matches as `*OperationalError`, and retires

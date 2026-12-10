@@ -410,9 +410,9 @@ When reading result rows, the driver returns these Go types:
 | `DATE` | `time.Time` | Normalized to UTC |
 | `TIME` | `time.Time` | Normalized to UTC |
 | `TIMESTAMP`, `DATETIME` | `time.Time` | Normalized to UTC |
-| `BIT`, `BIT VARYING` | `[]byte` | |
+| `BIT`, `BIT VARYING` | `[]byte` | An empty value is an empty, non-nil `[]byte`, not `nil` |
 | `BLOB`, `CLOB` | `[]byte` | Raw bytes only |
-| `SET`, `MULTISET`, `SEQUENCE` | `string` | Server-formatted representation |
+| `SET`, `MULTISET`, `SEQUENCE` | not supported yet | Reading one returns a `malformed CAS reply` error and the connection is discarded ([#104](https://github.com/cubrid-lab/cubrid-go/issues/104)) |
 | `ENUM` | `string` | |
 | `NULL` | `nil` | |
 

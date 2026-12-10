@@ -168,6 +168,30 @@ func readValue(reader *PacketReader, colType int, size int) interface{} {
 	}
 }
 
+// cellSizeNull is the cell size the CAS sends for a NULL value. Any other
+// negative size is malformed; size 0 is an empty value (CUBRID 11.4 sends it
+// for an empty BIT VARYING).
+const cellSizeNull = -1
+
+// readCell decodes one row cell of size bytes and always advances reader by
+// exactly size bytes, so a cell whose bytes do not match colType cannot shift
+// the cells and rows after it. A decoder that needs more or fewer bytes than
+// the cell holds (for example an INTEGER column whose cell holds a
+// collection) records a malformed-reply error on reader.
+func readCell(reader *PacketReader, colType, size, column int) interface{} {
+	b := reader.take(size)
+	if reader.err != nil {
+		return nil
+	}
+	cell := newPacketReader(b)
+	v := readValue(cell, colType, size)
+	if cell.err != nil || cell.bytesRemaining() != 0 {
+		reader.fail("column %d of type %d has a %d-byte value that does not match its type", column, colType, size)
+		return nil
+	}
+	return v
+}
+
 // parseRowData parses tupleCount rows from reader. A tuple count that the
 // remaining bytes cannot hold, or a value size larger than the bytes left,
 // records reader.err and returns nil.
@@ -189,20 +213,27 @@ func parseRowData(
 		row := make([]interface{}, len(columns))
 		for j, col := range columns {
 			size := int(reader.parseInt())
-			if size <= 0 {
+			if size == cellSizeNull {
 				row[j] = nil
 				continue
 			}
 			colType := col.ColumnType
 			if isCallType || colType == TypeNull {
+				// The cell starts with the value's own type byte. A cell
+				// with nothing after it is read as NULL, as before.
+				if size <= 0 {
+					reader.take(size) // a negative size is malformed
+					row[j] = nil
+					continue
+				}
 				colType = int(reader.parseByte())
 				size--
-				if size <= 0 {
+				if size == 0 {
 					row[j] = nil
 					continue
 				}
 			}
-			row[j] = readValue(reader, colType, size)
+			row[j] = readCell(reader, colType, size, j)
 		}
 		rows = append(rows, row)
 	}
