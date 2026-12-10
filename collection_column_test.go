@@ -82,6 +82,22 @@ func TestCollectionValueIsUnsupportedError(t *testing.T) {
 	if err := r.Next(dest); err != io.EOF {
 		t.Fatalf("second Next = %v, want io.EOF", err)
 	}
+
+	// A collection in a later column: the error names that column, and the
+	// next buffered row can still be read.
+	cols = []ColumnMetaData{{ColumnType: TypeInt, Name: "x"}, {ColumnType: TypeSequence, Name: "q"}}
+	reader = newPacketReader(append(rowBytes(cell(intBytes(1)), cell(set)), rowBytes(cell(intBytes(2)), cellSize(-1, nil))...))
+	data = parseRowData(reader, 2, cols, StmtSelect)
+	if reader.err != nil {
+		t.Fatalf("parseRowData: %v", reader.err)
+	}
+	r = &rows{conn: c, columns: cols, bufferedRows: data, totalCount: 2, fetchedCount: 2, exhausted: true}
+	if err := r.Next(dest); err == nil || !strings.Contains(err.Error(), `column "q": SEQUENCE values are not supported`) {
+		t.Fatalf("Next = %v, want the unsupported SEQUENCE error for column q", err)
+	}
+	if err := r.Next(dest); err != nil || dest[0] != int64(2) || dest[1] != nil {
+		t.Fatalf("next row = %#v, %v; want [2 <nil>]", dest, err)
+	}
 }
 
 // TestCollectionColumnsIntegration checks the collection metadata and the
@@ -125,6 +141,14 @@ func TestCollectionColumnsIntegration(t *testing.T) {
 		t.Fatalf("rows.Err = %v, want the unsupported SET error", err)
 	}
 	_ = rs.Close()
+
+	// A collection of strings is also reported, not read as its encoded
+	// bytes.
+	var m interface{}
+	err = conn.QueryRowContext(ctx, "SELECT m, x FROM "+tbl).Scan(&m, new(int))
+	if err == nil || !strings.Contains(err.Error(), `column "m": MULTISET values are not supported`) {
+		t.Fatalf("SELECT m, x = %#v, %v; want the unsupported MULTISET error", m, err)
+	}
 
 	// The same connection still works, and the other column reads correctly.
 	var x int
