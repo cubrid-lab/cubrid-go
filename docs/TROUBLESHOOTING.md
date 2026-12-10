@@ -180,9 +180,9 @@ checks comes from a broken or incompatible CAS, a proxy that corrupted the
 stream, or something that is not a CUBRID broker on that port.
 
 For a reply to a query, `rows.Next()`, `Commit` or `Rollback`, the driver
-returns an `*OperationalError` and retires the physical connection. It does not return `driver.ErrBadConn`,
-because the request had already been sent and its outcome is unknown (see
-above). A pooled `*sql.DB` call then uses a new connection for the next
+returns an error that `errors.As` matches as `*OperationalError`, and retires
+the physical connection. It does not return `driver.ErrBadConn`, because the
+request had already been sent and its outcome is unknown (see above). A pooled `*sql.DB` call then uses a new connection for the next
 operation. A reserved connection stays bound to the retired one: further calls
 on that `*sql.Conn` or `*sql.Tx` fail, so close the `*sql.Conn` (or end the
 `*sql.Tx`) and take a new one from the pool. `Ping`, which changes nothing on

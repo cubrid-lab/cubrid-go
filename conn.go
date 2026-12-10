@@ -212,8 +212,9 @@ var maxResponseLength int64 = math.MaxInt32
 // recvChunk is the size of the first buffer for a large reply. A reply up to
 // this size is read into one exact buffer, as before. A larger one starts
 // with recvChunk bytes, and the buffer doubles (up to the declared length)
-// only when it is full. So recv never holds more than twice the bytes that
-// have arrived, a DATA_LENGTH that the peer never sends cannot make recv
+// only when it is full. So no buffer recv allocates is more than twice the
+// bytes that have arrived (while growing, the old one is copied into the new
+// one before it is released), a DATA_LENGTH that the peer never sends cannot make recv
 // allocate it, and a large reply is copied only O(log n) times.
 const recvChunk = 1 << 20
 
