@@ -413,7 +413,7 @@ func (c *conn) checkReconnect() error {
 	if c.txIsolation != 0 {
 		if err := c.setIsolationOnNewSessionLocked(c.txIsolation); err != nil {
 			c.retireTransport()
-			return err
+			return fmt.Errorf("cubrid: setting the transaction's isolation level again after a reconnect: %w", err)
 		}
 	}
 	return nil
@@ -784,17 +784,21 @@ func (c *conn) Begin() (driver.Tx, error) {
 		return nil, driver.ErrBadConn
 	}
 	c.autoCommit = false
+	c.txIsolation = 0
 	return &tx{conn: c}, nil
 }
 
 // BeginTx implements driver.ConnBeginTx. It starts a transaction like Begin,
 // returning the context's error if it has already ended.
 //
-// The driver does not support isolation levels or read-only transactions yet
-// (#106). A non-default isolation level or ReadOnly returns an error before
-// anything is sent or any connection state changes, as database/sql did
-// before the driver implemented driver.ConnBeginTx, so a caller is never
-// handed a transaction with weaker guarantees than it asked for.
+// sql.LevelReadCommitted and sql.LevelRepeatableRead are honored: BeginTx
+// reads the session's isolation level (GET_DB_PARAMETER), sets the requested
+// one (SET_DB_PARAMETER) unless the session already has it, and the
+// transaction puts the previous level back when it ends. ReadOnly and every
+// other level, including sql.LevelSerializable (CUBRID 11.x serializable
+// behaves as repeatable read), return an error before anything is sent or any
+// connection state changes, so a caller is never handed a transaction with
+// weaker guarantees than it asked for.
 func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
 	var want int32
 	switch level := sql.IsolationLevel(opts.Isolation); level {
@@ -831,7 +835,7 @@ func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, e
 		// of it.
 		if c.casInfo[0] != casInfoStatusOutTran {
 			return nil, errors.New("cubrid: cannot set the isolation level while the session has an open " +
-				"transaction (autocommit=false); commit or roll back first")
+				"transaction; commit or roll back first")
 		}
 		stopWatch := c.watchContextCancel(ctx)
 		defer stopWatch()
@@ -843,8 +847,8 @@ func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, e
 			return nil, err
 		}
 		t.restoreIsolation = prev
-		c.txIsolation = want
 	}
+	c.txIsolation = want
 	c.autoCommit = false
 	return t, nil
 }

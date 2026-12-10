@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Tests for issue #106: BeginTx honors sql.LevelReadCommitted and
@@ -50,7 +52,12 @@ func casErrorReply(code int32, msg string) []byte {
 // session out of a transaction, as CUBRID 11.4 does with autocommit, so the
 // driver probes with CHECK_CAS before each request. The returned function
 // closes the pipe and returns the requests seen.
-func isolationConn(t *testing.T, level int32, setReply func(level int32) []byte, endReply []byte) (*conn, func() []isolationReq) {
+//
+// If hangOn is not 0, the server reads a request with that function code and
+// then neither replies nor reads again, as a stalled CAS does. If dropAfter
+// is not 0, it closes the pipe after answering that function code, as a CAS
+// that goes away does.
+func isolationConn(t *testing.T, level int32, setReply func(level int32) []byte, endReply []byte, hangOn, dropAfter byte) (*conn, func() []isolationReq) {
 	t.Helper()
 	client, server := net.Pipe()
 	c := &conn{socket: client, autoCommit: true, defaultAutoCommit: true, protoVer: ProtoVersion}
@@ -86,7 +93,16 @@ func isolationConn(t *testing.T, level int32, setReply func(level int32) []byte,
 				}
 			}
 			seen = append(seen, r)
+			if fc == hangOn {
+				// Wait, without replying, until the client closes the pipe.
+				_, _ = server.Read(make([]byte, 1))
+				return
+			}
 			if _, err := server.Write(reply); err != nil {
+				return
+			}
+			if fc == dropAfter {
+				_ = server.Close()
 				return
 			}
 		}
@@ -123,7 +139,7 @@ func TestBeginTxAppliesAndRestoresIsolation(t *testing.T) {
 			"CHECK_CAS, GET, CHECK_CAS, END_TRAN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, stop := isolationConn(t, cubridIsolationReadCommitted, nil, nil)
+			c, stop := isolationConn(t, cubridIsolationReadCommitted, nil, nil, 0, 0)
 			dt, err := c.BeginTx(context.Background(), driver.TxOptions{Isolation: driver.IsolationLevel(tc.level)})
 			if err != nil {
 				t.Fatalf("BeginTx: %v", err)
@@ -155,7 +171,7 @@ func TestBeginTxAppliesAndRestoresIsolation(t *testing.T) {
 func TestBeginTxRejectedSetLeavesConnUnchanged(t *testing.T) {
 	c, stop := isolationConn(t, cubridIsolationReadCommitted, func(int32) []byte {
 		return casErrorReply(-1157, "Isolation level value in MVCC must be 'read committed', 'repeatable read' or 'serializable'.")
-	}, nil)
+	}, nil, 0, 0)
 	dt, err := c.BeginTx(context.Background(), driver.TxOptions{Isolation: driver.IsolationLevel(sql.LevelRepeatableRead)})
 	if err == nil || dt != nil || !strings.Contains(err.Error(), "-1157") {
 		t.Fatalf("BeginTx = %v, %v; want the CAS error", dt, err)
@@ -168,33 +184,66 @@ func TestBeginTxRejectedSetLeavesConnUnchanged(t *testing.T) {
 	}
 }
 
-// TestCommitSucceedsWhenRestoringIsolationFails: once END_TRAN committed, a
-// failure to put the session level back must not be reported as a failed
-// commit (a caller could retry it); the connection is retired instead.
+// TestCommitSucceedsWhenRestoringIsolationFails: once END_TRAN succeeded, a
+// failure to put the session level back (a rejected SET, or a CAS that goes
+// away after END_TRAN) must not be reported as a failed commit or rollback (a
+// caller could retry a committed write); the connection is retired instead.
 func TestCommitSucceedsWhenRestoringIsolationFails(t *testing.T) {
-	for _, rollback := range []bool{false, true} {
-		c, stop := isolationConn(t, cubridIsolationReadCommitted, func(level int32) []byte {
-			if level == cubridIsolationReadCommitted {
-				return casErrorReply(-1000, "restore rejected")
+	rejectRestore := func(level int32) []byte {
+		if level == cubridIsolationReadCommitted {
+			return casErrorReply(-1000, "restore rejected")
+		}
+		return nil
+	}
+	for _, tc := range []struct {
+		name      string
+		setReply  func(int32) []byte
+		dropAfter byte
+	}{
+		{"restore rejected", rejectRestore, 0},
+		{"CAS gone after END_TRAN", nil, FuncEndTran},
+	} {
+		for _, rollback := range []bool{false, true} {
+			c, stop := isolationConn(t, cubridIsolationReadCommitted, tc.setReply, nil, 0, tc.dropAfter)
+			t.Cleanup(func() { stop() })
+			dt, err := c.BeginTx(context.Background(), driver.TxOptions{Isolation: driver.IsolationLevel(sql.LevelRepeatableRead)})
+			if err != nil {
+				t.Fatalf("%s: BeginTx: %v", tc.name, err)
 			}
-			return nil
-		}, nil)
-		dt, err := c.BeginTx(context.Background(), driver.TxOptions{Isolation: driver.IsolationLevel(sql.LevelRepeatableRead)})
-		if err != nil {
-			t.Fatalf("BeginTx: %v", err)
+			if rollback {
+				err = dt.Rollback()
+			} else {
+				err = dt.Commit()
+			}
+			if err != nil {
+				t.Fatalf("%s rollback=%v: end = %v, want nil: END_TRAN succeeded", tc.name, rollback, err)
+			}
+			if c.IsValid() {
+				t.Fatalf("%s rollback=%v: a session left at the transaction's level is still valid", tc.name, rollback)
+			}
+			if !c.autoCommit || c.txIsolation != 0 {
+				t.Fatalf("%s rollback=%v: autoCommit=%v txIsolation=%d", tc.name, rollback, c.autoCommit, c.txIsolation)
+			}
 		}
-		if rollback {
-			err = dt.Rollback()
-		} else {
-			err = dt.Commit()
+	}
+}
+
+// TestBeginTxCanceledDuringIsolationRequest: canceling BeginTx's context
+// while it waits for the GET or SET reply returns the context's error, starts
+// no transaction and retires the connection (a reply may still be in flight).
+func TestBeginTxCanceledDuringIsolationRequest(t *testing.T) {
+	for _, hang := range []byte{FuncGetDbParameter, FuncSetDbParameter} {
+		c, stop := isolationConn(t, cubridIsolationReadCommitted, nil, nil, hang, 0)
+		t.Cleanup(func() { stop() })
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		dt, err := c.BeginTx(ctx, driver.TxOptions{Isolation: driver.IsolationLevel(sql.LevelRepeatableRead)})
+		cancel()
+		if dt != nil || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("hang on FC%d: BeginTx = %v, %v; want context.DeadlineExceeded", hang, dt, err)
 		}
-		if err != nil {
-			t.Fatalf("rollback=%v: end = %v, want nil: END_TRAN succeeded", rollback, err)
+		if c.IsValid() || !c.autoCommit || c.txIsolation != 0 {
+			t.Fatalf("hang on FC%d: valid=%v autoCommit=%v txIsolation=%d", hang, c.IsValid(), c.autoCommit, c.txIsolation)
 		}
-		if c.IsValid() {
-			t.Fatalf("rollback=%v: a session left at the transaction's level is still valid", rollback)
-		}
-		stop()
 	}
 }
 
@@ -243,19 +292,64 @@ func TestIsolationReappliedAfterReconnect(t *testing.T) {
 	if err := dt.Commit(); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
-	var s2 []string
+	var s1, s2 []string
 	for _, e := range f.entries() {
-		if strings.HasPrefix(e, "s2 ") && !strings.HasSuffix(e, "LAST_INSERT_ID()") {
+		switch {
+		case strings.HasPrefix(e, "s1 "):
+			s1 = append(s1, e)
+		case strings.HasPrefix(e, "s2 ") && !strings.HasSuffix(e, "LAST_INSERT_ID()"):
 			s2 = append(s2, e)
 		}
 	}
+	for _, e := range s1 {
+		if strings.Contains(e, "INSERT") {
+			t.Fatalf("the first session received %q", e)
+		}
+	}
+	// The level is set again before the INSERT, and the previous level is
+	// restored on the same new session after END_TRAN (FC1).
 	want := []string{
 		"s2 SET_DB_PARAMETER 5",
 		"s2 PREPARE_AND_EXECUTE INSERT INTO t VALUES (1)",
+		"s2 CLOSE_REQ INSERT INTO t VALUES (1)",
+		"s2 FC1",
+		"s2 SET_DB_PARAMETER 4",
 	}
-	if len(s2) < 2 || !reflect.DeepEqual(s2[:2], want) {
-		t.Fatalf("second session log = %q, want it to start with %q", s2, want)
+	if !reflect.DeepEqual(s2, want) {
+		t.Fatalf("second session log = %q\nwant %q", s2, want)
 	}
+}
+
+// TestIsolationReapplyFailureStopsStatement: if setting the level again on
+// the new session fails, the statement is not sent, it returns an error and
+// the connection is retired, rather than running at the server default.
+func TestIsolationReapplyFailureStopsStatement(t *testing.T) {
+	f := newFakeCAS(t)
+	f.dropAfterSetSession = 1
+	f.setErrorSession = 2
+	dc, err := (&Driver{}).Open(f.dsn())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	c := dc.(*conn)
+	defer func() { _ = c.Close() }()
+
+	if _, err := c.BeginTx(context.Background(), driver.TxOptions{Isolation: driver.IsolationLevel(sql.LevelRepeatableRead)}); err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	_, err = c.ExecContext(context.Background(), "INSERT INTO t VALUES (1)", nil)
+	if err == nil || !strings.Contains(err.Error(), "isolation level again after a reconnect") || errors.Is(err, driver.ErrBadConn) {
+		t.Fatalf("INSERT = %v; want the re-apply error, not driver.ErrBadConn", err)
+	}
+	if c.IsValid() {
+		t.Fatalf("connection still valid after a failed re-apply")
+	}
+	for _, e := range f.entries() {
+		if strings.Contains(e, "INSERT") {
+			t.Fatalf("the INSERT was sent: %q", e)
+		}
+	}
+
 }
 
 // TestBeginTxIsolationIntegration checks against a live server that the

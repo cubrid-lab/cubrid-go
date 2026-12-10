@@ -59,6 +59,8 @@ type fakeCAS struct {
 	// socket right after it answers SET_DB_PARAMETER, as a CAS released by
 	// the broker between two requests does.
 	dropAfterSetSession int
+	// setErrorSession makes that session reject SET_DB_PARAMETER.
+	setErrorSession int
 }
 
 func newFakeCAS(t *testing.T) *fakeCAS {
@@ -247,6 +249,13 @@ func (f *fakeCAS) serve(session int, nc net.Conn) {
 		case FuncSetDbParameter:
 			f.record(fmt.Sprintf("%s SET_DB_PARAMETER %d", name, int32(binary.BigEndian.Uint32(body[12:16]))))
 			reply = outTranPacket([]byte{0, 0, 0, 0})
+			if session == f.setErrorSession {
+				w := newPacketWriter()
+				w.writeInt(-1)
+				w.writeInt(-1157)
+				w.writeRawBytes([]byte("rejected\x00"))
+				reply = outTranPacket(w.toBytes())
+			}
 			if session == f.dropAfterSetSession {
 				_, _ = nc.Write(reply)
 				return
