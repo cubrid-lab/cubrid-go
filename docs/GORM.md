@@ -325,7 +325,7 @@ if err := tx.Create(&User{Username: "eve"}).Error; err != nil {
 tx.Commit()
 ```
 
-Passing `*sql.TxOptions` to a top-level `db.Transaction` or to `db.Begin` with `ReadOnly: true` or a non-default `Isolation` returns an error (a nested `db.Transaction` uses a savepoint and ignores the options): the driver does not support isolation levels or read-only transactions yet ([#106](https://github.com/cubrid-lab/cubrid-go/issues/106)). Without options, transactions run at the session's isolation level.
+Passing `*sql.TxOptions` to a top-level `db.Transaction` or to `db.Begin` honors `Isolation: sql.LevelReadCommitted` and `sql.LevelRepeatableRead` for that transaction; `ReadOnly: true` or any other non-default `Isolation` (including `sql.LevelSerializable`) returns an error (a nested `db.Transaction` uses a savepoint and ignores the options). See [`sql.TxOptions`](API_REFERENCE.md) in the API reference. Without options, transactions run at the session's isolation level.
 
 ---
 

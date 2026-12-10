@@ -497,15 +497,16 @@ func ParseGetDbVersion(data []byte) (string, error) {
 // DB parameter ids for GET_DB_PARAMETER / SET_DB_PARAMETER.
 const dbParamIsolationLevel = 1
 
-// CUBRID isolation level values carried by the isolation parameter.
+// CUBRID isolation level values carried by the isolation parameter. Only the
+// levels the driver honors are listed: CUBRID 11.x serializable (6) behaves
+// as repeatable read, so sql.LevelSerializable is rejected, not mapped.
 const (
 	cubridIsolationReadCommitted  = 4 // TRAN_REP_CLASS_COMMIT_INSTANCE
 	cubridIsolationRepeatableRead = 5 // TRAN_REP_CLASS_REP_INSTANCE
-	cubridIsolationSerializable   = 6 // TRAN_SERIALIZABLE
 )
 
-// WriteGetDbParameter returns a GET_DB_PARAMETER request packet.
-func WriteGetDbParameter(param int32, casInfo [SizeCASInfo]byte) []byte {
+// writeGetDbParameter returns a GET_DB_PARAMETER request packet.
+func writeGetDbParameter(param int32, casInfo [SizeCASInfo]byte) []byte {
 	w := newPacketWriter()
 	w.writeByte(FuncGetDbParameter)
 	w.addInt(param)
@@ -513,23 +514,27 @@ func WriteGetDbParameter(param int32, casInfo [SizeCASInfo]byte) []byte {
 	return append(buildProtocolHeader(len(payload), casInfo), payload...)
 }
 
-// ParseGetDbParameter parses a GET_DB_PARAMETER response into its value.
-func ParseGetDbParameter(data []byte) (int32, error) {
-	if err := ParseSimpleResponse(data); err != nil {
-		return 0, err
-	}
-	if len(data) < SizeCASInfo+2*SizeInt {
-		return 0, &OperationalError{CubridError{Code: -1,
-			Message: "cubrid: truncated GET_DB_PARAMETER reply"}}
-	}
+// parseGetDbParameter parses a GET_DB_PARAMETER reply: the result code,
+// then the parameter's value as an INT.
+func parseGetDbParameter(data []byte) (int32, error) {
 	reader := newPacketReader(data)
 	reader.parseRawBytes(SizeCASInfo)
-	reader.parseInt() // result code
-	return reader.parseInt(), nil
+	code := reader.parseInt()
+	if reader.err != nil {
+		return 0, reader.err
+	}
+	if code < 0 {
+		return 0, raiseError(reader, len(data)-SizeCASInfo-SizeInt)
+	}
+	value := reader.parseInt()
+	if reader.err != nil {
+		return 0, reader.err
+	}
+	return value, nil
 }
 
-// WriteSetDbParameter returns a SET_DB_PARAMETER request packet.
-func WriteSetDbParameter(param, value int32, casInfo [SizeCASInfo]byte) []byte {
+// writeSetDbParameter returns a SET_DB_PARAMETER request packet.
+func writeSetDbParameter(param, value int32, casInfo [SizeCASInfo]byte) []byte {
 	w := newPacketWriter()
 	w.writeByte(FuncSetDbParameter)
 	w.addInt(param)

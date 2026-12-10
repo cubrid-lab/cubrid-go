@@ -1,5 +1,15 @@
 package cubrid
 
+// restoreIsolationLocked sets the session isolation level back to level
+// after a transaction. The caller holds c.mu.
+func (c *conn) restoreIsolationLocked(level int32) error {
+	resp, err := c.sendAndRecv(writeSetDbParameter(dbParamIsolationLevel, level, c.casInfo))
+	if err != nil {
+		return err
+	}
+	return ParseSimpleResponse(resp)
+}
+
 // tx implements database/sql/driver.Tx.
 type tx struct {
 	conn *conn
@@ -27,6 +37,7 @@ func (t *tx) end(kind byte) error {
 	defer c.mu.Unlock()
 
 	c.autoCommit = c.defaultAutoCommit
+	c.txIsolation = 0
 	resp, err := c.sendAndRecv(WriteEndTran(kind, c.casInfo))
 	if err != nil {
 		return err
@@ -36,11 +47,12 @@ func (t *tx) end(kind byte) error {
 		return err
 	}
 	if t.restoreIsolation != 0 {
-		// The transaction is over; a session left at the wrong isolation
-		// level must not return to the pool.
-		if err = c.setIsolationLocked(t.restoreIsolation); err != nil {
+		// The transaction has ended, so its result is END_TRAN's: an error
+		// here must not make a committed transaction look failed (a caller
+		// could retry it). A session left at the transaction's isolation
+		// level must not return to the pool, so it is retired instead.
+		if err := c.restoreIsolationLocked(t.restoreIsolation); err != nil {
 			c.retireTransport()
-			return err
 		}
 	}
 	return nil

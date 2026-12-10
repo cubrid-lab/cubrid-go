@@ -57,6 +57,11 @@ type conn struct {
 	// may already use the same number for another statement, so such a
 	// handle must never be sent (see sendAndRecvHandle).
 	generation uint64
+	// txIsolation is the CUBRID isolation level the open transaction asked
+	// for in BeginTx, or 0. A reconnect before the transaction's first
+	// statement opens a session at the server's default level, so
+	// checkReconnect sets it again on the new session.
+	txIsolation int32
 	// sockMu lets the cancel watcher read socket while the request goroutine,
 	// which holds mu for the whole request, replaces it during a reconnect.
 	// socket is written only with both mu and sockMu held (see setSocket), or
@@ -399,7 +404,17 @@ func (c *conn) checkReconnect() error {
 		return err
 	}
 	if !c.reqDeadline.IsZero() {
-		return c.setSocketDeadline(c.reqDeadline)
+		if err := c.setSocketDeadline(c.reqDeadline); err != nil {
+			return err
+		}
+	}
+	// The new session starts at the server's default isolation level. A
+	// transaction that asked for another level must not run at it silently.
+	if c.txIsolation != 0 {
+		if err := c.setIsolationOnNewSessionLocked(c.txIsolation); err != nil {
+			c.retireTransport()
+			return err
+		}
 	}
 	return nil
 }
@@ -781,8 +796,15 @@ func (c *conn) Begin() (driver.Tx, error) {
 // before the driver implemented driver.ConnBeginTx, so a caller is never
 // handed a transaction with weaker guarantees than it asked for.
 func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
-	if opts.Isolation != driver.IsolationLevel(sql.LevelDefault) {
-		return nil, errors.New("cubrid: driver does not support non-default isolation level")
+	var want int32
+	switch level := sql.IsolationLevel(opts.Isolation); level {
+	case sql.LevelDefault:
+	case sql.LevelReadCommitted:
+		want = cubridIsolationReadCommitted
+	case sql.LevelRepeatableRead:
+		want = cubridIsolationRepeatableRead
+	default:
+		return nil, fmt.Errorf("cubrid: driver does not support isolation level %s", level)
 	}
 	if opts.ReadOnly {
 		return nil, errors.New("cubrid: driver does not support read-only transactions")
@@ -802,8 +824,66 @@ func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, e
 		return nil, err
 	}
 
+	t := &tx{conn: c}
+	if want != 0 {
+		// With autocommit=false, statements outside a transaction leave
+		// one open on the session; a new level would apply only to the rest
+		// of it.
+		if c.casInfo[0] != casInfoStatusOutTran {
+			return nil, errors.New("cubrid: cannot set the isolation level while the session has an open " +
+				"transaction (autocommit=false); commit or roll back first")
+		}
+		stopWatch := c.watchContextCancel(ctx)
+		defer stopWatch()
+		prev, err := c.swapIsolationLocked(want)
+		if err != nil {
+			if ctxErr := c.requestErr(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			return nil, err
+		}
+		t.restoreIsolation = prev
+		c.txIsolation = want
+	}
 	c.autoCommit = false
-	return &tx{conn: c}, nil
+	return t, nil
+}
+
+// swapIsolationLocked sets the session isolation level to want and returns
+// the level to restore when the transaction ends, or 0 if the session
+// already had it (then only GET_DB_PARAMETER is sent). If SET_DB_PARAMETER is
+// rejected, the session keeps its level. The caller holds c.mu.
+func (c *conn) swapIsolationLocked(want int32) (int32, error) {
+	resp, err := c.sendAndRecv(writeGetDbParameter(dbParamIsolationLevel, c.casInfo))
+	if err != nil {
+		return 0, err
+	}
+	prev, err := parseGetDbParameter(resp)
+	if err != nil {
+		return 0, c.replyErr(err)
+	}
+	if prev == want {
+		return 0, nil
+	}
+	resp, err = c.sendAndRecv(writeSetDbParameter(dbParamIsolationLevel, want, c.casInfo))
+	if err != nil {
+		return 0, err
+	}
+	if err := ParseSimpleResponse(resp); err != nil {
+		return 0, c.replyErr(err)
+	}
+	return prev, nil
+}
+
+// setIsolationOnNewSessionLocked sets the isolation level on a session that
+// connect() has just opened. It uses roundTrip, not sendAndRecv: the session
+// is new, so there is nothing to probe. The caller holds c.mu.
+func (c *conn) setIsolationOnNewSessionLocked(level int32) error {
+	resp, err := c.roundTrip(writeSetDbParameter(dbParamIsolationLevel, level, c.casInfo))
+	if err != nil {
+		return err
+	}
+	return ParseSimpleResponse(resp)
 }
 
 // Ping implements driver.Pinger: it sends GET_DB_VERSION (FC=15) and checks
