@@ -688,7 +688,9 @@ func ParseExecute(
 		res.TupleCount = int(reader.parseInt())
 		if res.TupleCount < 0 {
 			reader.fail("negative tuple count %d", res.TupleCount)
-		} else if res.TupleCount > 0 && len(columns) > 0 {
+		} else if res.TupleCount > 0 {
+			// Parsed even without columns, as in ParseFetch: the count
+			// must fit the bytes the reply holds.
 			res.Rows = parseRowData(reader, res.TupleCount, columns, stmtType)
 		}
 	}

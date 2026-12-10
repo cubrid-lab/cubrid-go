@@ -123,6 +123,10 @@ func TestParsersRejectMalformedReplies(t *testing.T) {
 		{"EXECUTE negative tuple count", execute, withBodyInt(exec, 18, -1)},
 		{"EXECUTE tuple count beyond reply", execute, withBodyInt(exec, 18, math.MaxInt32)},
 		{"EXECUTE value size beyond reply", execute, withBodyInt(exec, 34, 1<<30)},
+		{"EXECUTE without columns, tuple count beyond reply", func(reply []byte) error {
+			_, err := ParseExecute(data(reply), nil, StmtSelect, ProtoVersion)
+			return err
+		}, truncatedBody(exec, 22)},
 		{"EXECUTE truncated inside fetch code", execute, truncatedBody(exec, 16)},
 		{"EXECUTE truncated after fetch code", execute, truncatedBody(exec, 18)},
 		{"EXECUTE truncated inside tuple count", execute, truncatedBody(exec, 21)},
