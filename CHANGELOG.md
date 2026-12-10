@@ -5,126 +5,184 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0](https://github.com/cubrid-lab/cubrid-go/compare/v0.2.1...v0.3.0) (2026-12-09)
+
+The curated release note is [docs/releases/v0.3.0.md](docs/releases/v0.3.0.md).
 
 ### Upgrade notes
 
 - **Module path moved to `github.com/cubrid-lab/cubrid-go`.** The repository
-  lives under the `cubrid-lab` organization, and starting with the first
-  release after v0.2.1 the Go module path is `github.com/cubrid-lab/cubrid-go`
-  (GORM dialector: `github.com/cubrid-lab/cubrid-go/dialector`). Releases up
-  to and including v0.2.1 keep their published path,
-  `github.com/cubrid-labs/cubrid-go`, and stay fetchable under it through the
-  module proxy and the GitHub redirect. Newer releases exist only under the
-  new path: requesting one through the old path fails with a "module declares
-  its path as github.com/cubrid-lab/cubrid-go" error. To migrate:
+  lives under the `cubrid-lab` organization, and starting with v0.3.0 the Go
+  module path is `github.com/cubrid-lab/cubrid-go` (GORM dialector:
+  `github.com/cubrid-lab/cubrid-go/dialector`). Releases up to and including
+  v0.2.1 keep their published path, `github.com/cubrid-labs/cubrid-go`, and
+  stay fetchable under it through the module proxy and the GitHub redirect.
+  v0.3.0 and later exist only under the new path: requesting one through the
+  old path fails with a "module declares its path as
+  github.com/cubrid-lab/cubrid-go" error. To migrate:
 
   ```sh
-  go get github.com/cubrid-lab/cubrid-go@latest
-  grep -rl 'github.com/cubrid-labs/cubrid-go' --include='*.go' . \
-    | xargs sed -i 's#github.com/cubrid-labs/cubrid-go#github.com/cubrid-lab/cubrid-go#g'
+  go get github.com/cubrid-lab/cubrid-go@v0.3.0
+  grep -rl --null 'github.com/cubrid-labs/cubrid-go' --include='*.go' . \
+    | xargs -0 -r sed -i 's#github.com/cubrid-labs/cubrid-go#github.com/cubrid-lab/cubrid-go#g'
   go mod tidy
+  grep -rn 'cubrid-labs/cubrid-go' --include='*.go' --include=go.mod .
   ```
 
   `go mod tidy` drops the old `github.com/cubrid-labs/cubrid-go` requirement
-  once no file imports it. On macOS use `sed -i ''`. Do not import both paths
-  in one program: each path registers the `cubrid` driver name, and
-  `database/sql` panics on the second registration.
+  once no file imports it. On macOS use `sed -i ''`. Update any `replace`
+  directive for the old path by hand, and run `go mod vendor` again if you
+  vendor dependencies. The last command must print nothing. Do not import both paths in one
+  program: each path registers the `cubrid` driver name, and `database/sql`
+  panics on the second registration.
+- **Malformed DSN options are now errors.** A nonempty `autocommit` or
+  `timeout` value that does not parse returns `cubrid: invalid autocommit` or
+  `cubrid: invalid timeout` from the first connection instead of silently
+  using the default.
+- **Some parameters are now rejected.** NaN and infinite `float64` parameters
+  return a `*ProgrammingError`; `string` parameters containing NUL (`0x00`) or
+  Ctrl-Z (`0x1A`) are rejected (use `[]byte` for binary data). `FormatValue`
+  and `InterpolateArgs` apply the same rules.
+- **Backslashes are stored as written.** On the default
+  `no_backslash_escapes=yes`, v0.2.1 and earlier doubled each backslash in a
+  `string` parameter; v0.3.0 stores it unchanged, and `FormatValue` and
+  `InterpolateArgs` no longer double backslashes. Rows written that way are
+  not repaired.
+- **Transaction options keep failing, with a new error prefix.** As in
+  v0.2.1, `db.BeginTx` with `ReadOnly: true` or an isolation level other than
+  `sql.LevelDefault` returns an error and starts no transaction; isolation
+  levels are not supported yet
+  ([#106](https://github.com/cubrid-lab/cubrid-go/issues/106)). The driver
+  now returns these errors itself, so their text starts with `cubrid:` instead
+  of `sql:` (`cubrid: driver does not support read-only transactions`,
+  `cubrid: driver does not support non-default isolation level`). Matching on
+  `driver does not support` works with both versions.
+- **Network errors during a request are now `*OperationalError`.** If the
+  connection breaks after any part of a request was sent, the call returns an
+  `*OperationalError` that does not wrap the network error, and the connection
+  is closed, because the statement may already have run. A request canceled or
+  timed out after it was sent returns the context's error with the same
+  uncertainty. Only a request of which nothing was sent returns
+  `driver.ErrBadConn`, which `database/sql` retries; a lost `db.Ping` reply
+  returns an error that matches `driver.ErrBadConn` (`errors.Is`).
+- **Dependencies and round trips.** The minimum Go version is still 1.21. The
+  module now requires `gorm.io/gorm` v1.31.2 (was v1.31.1). After an
+  autocommitted statement the next request first sends a small `CHECK_CAS`
+  probe, and each new physical connection runs `SELECT CHAR_LENGTH('\\')`
+  once before its first query with parameters.
 
-### Fixed
-- **Fetching and closing rows now hold the connection lock (#20):**
-  `Rows.Next` (when it fetches the next block of rows) and `Rows.Close` (when
-  the rows own their server handle) sent their request, and could reconnect,
-  without the connection's mutex, which every other request path holds. A
-  caller that used the driver's `driver.Conn` directly from two goroutines
-  could therefore interleave two requests on one CAS socket, read another
-  request's reply, or have a reconnect replace the socket under a running
-  request. Applications that go through `database/sql` were not affected,
-  because `database/sql` already serializes every call on one connection.
-- **A failed `Open` left the CAS socket open (#20):** When the broker
-  accepted the connection but the OpenDatabase step failed (for example, a
-  wrong password or an unknown database name), `Driver.Open` returned the
-  error without closing the socket. No connection was returned, so nothing
-  could close it later and the CAS kept the session until its own timeout.
-  `Open` now closes the socket on every handshake failure.
-- **A canceled request could wait for the `CHECK_CAS` deadline, or crash the
-  process (#39):** When a context was canceled just before the
-  out-of-transaction `CHECK_CAS` check set its own socket deadline, that
-  deadline replaced the cancellation, so the request returned only after the
-  `timeout` DSN option (30s by default) or never with `timeout=0`, if the CAS
-  stopped answering. A cancellation is now sticky for the rest of the request:
-  every socket deadline the request sets afterwards keeps the socket expired,
-  and the request returns `context.Canceled` promptly. The cancel watcher also
-  read the connection's socket while a reconnect replaced it; canceling while
-  the driver was dialing the broker dereferenced a nil socket and panicked.
-  The watcher now reads the socket under a lock and skips a missing one, and
-  it is stopped and waited for before the request ends, so a late
-  cancellation cannot expire the socket of the next request on the
-  connection.
-- **Canceling a request during a reconnect (#39):** The reconnect after a
-  failed `CHECK_CAS` now dials the broker and the CAS with the request's
-  context and lets the cancel watcher interrupt the broker and OpenDatabase
-  handshake, so canceling the request (or reaching its deadline) ends the
-  reconnect promptly, also with `timeout=0`. A reconnect that fails for any
-  reason now retires the connection: a handshake interrupted part way could
-  leave the OpenDatabase reply unread on the new socket, and the next request
-  on that connection read it as the answer to its own request. The next
-  request now returns `driver.ErrBadConn`, so `database/sql` opens a new
-  connection.
-- **Prevent duplicated writes after a lost CAS response (#41):** A request
-  accepted by the socket can already have executed at the server even if
-  CUBRID drops the reply. `roundTrip` now returns a non-retriable
-  `*OperationalError` and retires the physical session for a lost reply
-  or a partially sent request. Only a write that accepted zero request
-  bytes can return `driver.ErrBadConn` for `database/sql` to retry.
-  Deterministic fake-CAS regressions cover lost replies, zero-byte
-  writes, partial writes and unexpected short writes.
-- **A prepared statement could run another statement after a reconnect
-  (#40)**: Prepared statement handles were sent on whatever CAS session the
-  connection had at the time. After a reconnect (for example after
-  `cubrid broker restart`), the new session could have prepared a different
-  statement under the same handle number, so executing an older statement ran
-  that one instead; a `DELETE` could run in place of an `INSERT`. The driver
-  now records which physical session created each statement and result-set
-  handle and checks it after the reconnect check and before sending. A
-  statement from an earlier session returns `driver.ErrBadConn` before anything
-  is sent, so `database/sql` prepares it again on another connection; fetching
-  from an earlier session's result set returns an `*OperationalError`; and
-  closing either sends no `CLOSE_REQ_HANDLE` on the new session.
-- **`LastInsertId()` returned 0 (#26)**: After an autocommitted statement
-  the CAS reports "out of transaction", and the driver treated that as a
-  released CAS and opened a new session before every following request. The
-  `SELECT LAST_INSERT_ID()` lookup then ran on a new session and returned
-  NULL. The driver now checks the CAS with `CHECK_CAS` (FC=32) on the same
-  socket and reconnects only when that check fails, as the official JDBC
-  driver does. Session state, including the generated AUTO_INCREMENT id, is
-  kept, and autocommit mode no longer reconnects after every statement.
-  The check is bounded by the `timeout` DSN option and the request deadline.
-  If the request is canceled during the check, the driver does not reconnect
-  or send the statement, and the connection is discarded.
-- **`no_backslash_escapes` data corruption (#27)**: String parameters were
-  always escaped MySQL-style (`\` → `\\`), which corrupts data on CUBRID's
-  default `no_backslash_escapes=yes` setting. The driver now negotiates the
-  server's escaping mode once per physical connection (probing with
-  `SELECT CHAR_LENGTH('\\')`) and escapes string literals accordingly. If the
-  mode cannot be determined, execution fails instead of guessing. `string`
-  parameters containing NUL (`0x00`) or Ctrl-Z (`0x1A`) are now rejected; use a
-  `[]byte` parameter for binary data.
+### ⚠ BREAKING CHANGES
 
-### Added
-- [Concurrency and reconnects](docs/CONCURRENCY.md) (#20): what is safe to
-  share between goroutines, how `database/sql` and the driver serialize the
-  requests of one connection, which lock protects each piece of connection
-  state, and how an automatic reconnect interacts with requests in flight.
-  Race-detector tests through `database/sql` cover a statement closed during a
-  fetch, rows closed on cancellation during a reconnect, and concurrent use of
-  one pool across broker restarts. The README and API reference no longer
-  claim that `db.Ping` sends `GET_DB_VERSION` on a pooled connection: the
-  driver does not implement `driver.Pinger` yet (#88).
-- `InterpolateArgsWithMode` / `FormatValueWithMode` and the `StringEscapeMode`
-  type for explicit, connection-aware string escaping. `InterpolateArgs` and
-  `FormatValue` remain as literal-backslash (CUBRID-default) wrappers for
-  conn-less callers such as the GORM dialector's `Explain`.
+* move the Go module to github.com/cubrid-lab/cubrid-go ([#82](https://github.com/cubrid-lab/cubrid-go/issues/82)) ([70061ec](https://github.com/cubrid-lab/cubrid-go/commit/70061ec84d64fb4f4800523d427a1cfae37e8b0a))
+* behavior changes for DSN options, rejected parameters, backslashes,
+  transaction option errors and network errors: see Upgrade notes above
+
+### Features
+
+* **Context support.** `QueryContext` and `ExecContext` honor cancellation and
+  deadlines, and `BeginTx` checks the context
+  ([b43a5a6](https://github.com/cubrid-lab/cubrid-go/commit/b43a5a60e01e6a429259c392c8d9ca7d0103250d)).
+  `BeginTx` rejects `ReadOnly` and non-default isolation levels before
+  sending anything, as `database/sql` did for v0.2.1 (see Upgrade notes)
+  ([#136](https://github.com/cubrid-lab/cubrid-go/issues/136)).
+  `PrepareContext` and a prepared statement's `ExecContext`/`QueryContext`
+  honor the context too. A reply that has arrived wins over a later
+  cancellation; if the cancellation interrupts only the `LAST_INSERT_ID()`
+  lookup, `Exec` succeeds and `Result.LastInsertId` returns the error
+  ([#99](https://github.com/cubrid-lab/cubrid-go/issues/99)).
+  Canceling a request during the `CHECK_CAS` probe or a reconnect returns
+  `context.Canceled` promptly, also with `timeout=0`, and a late cancel does
+  not affect the next request on the connection
+  ([#85](https://github.com/cubrid-lab/cubrid-go/issues/85)).
+  `Rows.Next`, `Commit` and `Rollback` still take no context.
+* **`db.Ping` reaches the server.** The connection implements `driver.Pinger`
+  and `driver.Validator`: `db.PingContext` sends `GET_DB_VERSION` on a pooled
+  connection, honors the context, and reports a dead connection as
+  `driver.ErrBadConn` so the pool discards it
+  ([#94](https://github.com/cubrid-lab/cubrid-go/issues/94)).
+
+### Bug Fixes
+
+* **`no_backslash_escapes` data corruption.** String parameters were always
+  escaped MySQL-style (`\` → `\\`), which corrupts data on CUBRID's default
+  `no_backslash_escapes=yes`. The driver now detects the server's escaping mode
+  once per physical connection (probing with `SELECT CHAR_LENGTH('\\')`) and
+  escapes string literals accordingly. If the mode cannot be determined,
+  execution fails instead of guessing
+  ([#28](https://github.com/cubrid-lab/cubrid-go/issues/28)).
+* **Reconnect after the broker releases the CAS.** Under
+  `KEEP_CONNECTION=AUTO` the broker can release the CAS between requests; the
+  next request then failed on a dead socket. The driver now reconnects
+  ([#12](https://github.com/cubrid-lab/cubrid-go/issues/12)). It first checks
+  the CAS with `CHECK_CAS` (FC=32) on the same socket and reconnects only when
+  that check fails, as the official JDBC driver does, so session state such as
+  `LAST_INSERT_ID()` is kept between autocommitted statements. The check is
+  bounded by the `timeout` DSN option and the request deadline
+  ([#38](https://github.com/cubrid-lab/cubrid-go/issues/38)). After a
+  reconnect the driver never sends a statement or result-set handle from the
+  earlier session, where the same handle number could belong to another
+  statement: such a statement returns `driver.ErrBadConn` before anything is
+  sent, so `database/sql` prepares it again, and fetching from such a result
+  set returns an `*OperationalError`
+  ([#42](https://github.com/cubrid-lab/cubrid-go/issues/42)).
+* **A connection that breaks mid-request is closed.** A lost reply or a
+  partially sent request returns a non-retriable `*OperationalError` and
+  retires the physical session instead of leaving it in the pool, because the
+  statement may already have run; only a request of which nothing was sent
+  returns `driver.ErrBadConn` and is retried (see Upgrade notes)
+  ([#65](https://github.com/cubrid-lab/cubrid-go/issues/65)).
+* **Rows hold the connection lock; failed `Open` closes the socket.**
+  `Rows.Next` and `Rows.Close` now hold the connection's mutex while they
+  fetch or close their handle (this matters only for direct use of the driver
+  objects; `database/sql` already serializes these calls), and `Driver.Open`
+  closes the socket when the OpenDatabase step fails
+  ([#89](https://github.com/cubrid-lab/cubrid-go/issues/89)).
+* **A statement's handle stays alive while its rows are open.** Closing the
+  statement defers `CLOSE_REQ_HANDLE` until its rows are closed, and running it
+  again while earlier rows are open uses a separate server handle
+  ([#93](https://github.com/cubrid-lab/cubrid-go/issues/93)).
+* **Malformed DSN options.** Nonempty `autocommit` and `timeout` values that
+  do not parse return an error that names the option and leaves out the
+  password ([#122](https://github.com/cubrid-lab/cubrid-go/issues/122)).
+* **Non-finite floats.** NaN and infinite `float64` parameters return a
+  client-side `*ProgrammingError` instead of SQL the server rejects
+  ([#127](https://github.com/cubrid-lab/cubrid-go/issues/127)).
+
+### Documentation
+
+* [Concurrency and reconnects](docs/CONCURRENCY.md): what is safe to share
+  between goroutines, how `database/sql` and the driver serialize the requests
+  of one connection, which lock protects each piece of connection state, how
+  an automatic reconnect interacts with requests in flight, and the known
+  limitations ([#89](https://github.com/cubrid-lab/cubrid-go/issues/89)).
+
+## [0.2.1](https://github.com/cubrid-lab/cubrid-go/compare/v0.2.0...v0.2.1) (2026-03-17)
+
+Published under the old module path. See
+[docs/releases/v0.2.1.md](docs/releases/v0.2.1.md).
+
+### Documentation
+
+* Remove duplicate pull request templates that differed only in filename
+  casing, so Go tooling can build the module archive.
+
+## [0.2.0](https://github.com/cubrid-lab/cubrid-go/compare/v0.1.0...v0.2.0) (2026-03-17)
+
+Published under the old module path. See
+[docs/releases/v0.2.0.md](docs/releases/v0.2.0.md).
+
+### Bug Fixes
+
+* Fix CAS protocol handling, GORM auto-increment DDL and unsigned integer type
+  mapping.
+* Correct temporal documentation, SQL comment interpolation and UTC
+  normalization.
+* Close query handles in `Exec` and last-insert-ID retrieval to prevent leaks.
+
+### Documentation
+
+* Add API reference, GORM guidance, troubleshooting and connection pool
+  documentation.
 
 ## [0.1.0] - 2026-03-13
 

@@ -234,21 +234,6 @@ func TestExecContextWorksWithDML(t *testing.T) {
 	}
 }
 
-func TestBeginTxDefaultOptionsSendNothing(t *testing.T) {
-	c := &conn{autoCommit: true}
-
-	tx, err := c.BeginTx(context.Background(), driver.TxOptions{})
-	if err != nil {
-		t.Fatalf("BeginTx error: %v", err)
-	}
-	if tx == nil {
-		t.Fatalf("expected tx")
-	}
-	if c.autoCommit {
-		t.Fatalf("expected autoCommit=false after BeginTx")
-	}
-}
-
 func TestExecContextExpiredContextReturnsImmediately(t *testing.T) {
 	client, server := net.Pipe()
 	defer client.Close()

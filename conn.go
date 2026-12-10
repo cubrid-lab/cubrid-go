@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"strconv"
 	"strings"
@@ -42,7 +43,7 @@ type conn struct {
 	// physical connection. It starts unknown and is resolved on first
 	// parameterized execution via ensureStringEscapeModeLocked. It is reset to
 	// unknown on every (re)connect. All access is guarded by mu.
-	stringEscapeMode StringEscapeMode
+	stringEscapeMode stringEscapeMode
 	// reqCtx and reqDeadline hold the context and deadline of the running
 	// context-aware call (QueryContext, ExecContext, PrepareContext,
 	// stmt.ExecContext/QueryContext, BeginTx, Ping) (set by applyContextDeadline,
@@ -204,22 +205,75 @@ func (c *conn) send(data []byte) error {
 	return err
 }
 
+// maxResponseLength is the largest reply body a DATA_LENGTH header may
+// declare. The CAS writes DATA_LENGTH as a signed 32-bit INT (as the request
+// side does, see maxRequestPayload), so a larger value is not a length a CAS
+// can send. It is a variable only so tests can lower it; production never
+// changes it.
+var maxResponseLength int64 = math.MaxInt32
+
+// recvChunk is the size of the first buffer for a large reply. A reply up to
+// this size is read into one exact buffer, as before. A larger one starts
+// with recvChunk bytes, and the buffer doubles (up to the declared length)
+// only when it is full. So no buffer recv allocates is more than twice the
+// bytes that have arrived (while growing, the old one is copied into the new
+// one before it is released), a DATA_LENGTH that the peer never sends cannot make recv
+// allocate it, and a large reply is copied only O(log n) times.
+const recvChunk = 1 << 20
+
 // recv reads a length-framed response: 4-byte DATA_LENGTH, then CAS_INFO + body.
+// A DATA_LENGTH above maxResponseLength is rejected before anything is
+// allocated for it.
 func (c *conn) recv() ([]byte, error) {
 	lenBuf := make([]byte, SizeDataLength)
 	if _, err := io.ReadFull(c.socket, lenBuf); err != nil {
 		return nil, err
 	}
-	dataLen := int(binary.BigEndian.Uint32(lenBuf))
+	dataLen := binary.BigEndian.Uint32(lenBuf)
+	// The second bound only matters where int is 32 bits wide.
+	if int64(dataLen) > maxResponseLength || int64(dataLen) > int64(math.MaxInt)-SizeCASInfo {
+		return nil, fmt.Errorf("%w: DATA_LENGTH %d exceeds the maximum response size of %d bytes",
+			errMalformedReply, dataLen, maxResponseLength)
+	}
 
 	// CUBRID wire: [DATA_LENGTH][CAS_INFO (4 bytes)][body (DATA_LENGTH bytes)]
 	// Read CAS_INFO + body together.
-	totalLen := dataLen + SizeCASInfo
-	data := make([]byte, totalLen)
-	if _, err := io.ReadFull(c.socket, data); err != nil {
-		return nil, err
+	totalLen := int(dataLen) + SizeCASInfo
+	if totalLen <= recvChunk {
+		data := make([]byte, totalLen)
+		if _, err := io.ReadFull(c.socket, data); err != nil {
+			return nil, err
+		}
+		return data, nil
+	}
+	data := make([]byte, 0, recvChunk)
+	for len(data) < totalLen {
+		if len(data) == cap(data) {
+			// cap + min(cap, rest) cannot overflow a 32-bit int.
+			grown := make([]byte, len(data), cap(data)+min(cap(data), totalLen-cap(data)))
+			copy(grown, data)
+			data = grown
+		}
+		read, err := io.ReadFull(c.socket, data[len(data):cap(data)])
+		data = data[:len(data)+read]
+		if err != nil {
+			return nil, err
+		}
 	}
 	return data, nil
+}
+
+// replyErr retires the connection when err reports a malformed reply (see
+// errMalformedReply) and returns err. The reply was read in full, but a CAS
+// that sends lengths or counts its reply cannot hold is in an unknown state,
+// and the outcome of the request is unknown, so the session must not be
+// reused; as for a lost reply, the error is not driver.ErrBadConn. The
+// caller holds c.mu.
+func (c *conn) replyErr(err error) error {
+	if errors.Is(err, errMalformedReply) {
+		c.retireTransport()
+	}
+	return err
 }
 
 // sendAndRecv sends data and returns the framed response.
@@ -284,6 +338,10 @@ func (c *conn) roundTrip(data []byte) ([]byte, error) {
 				written, len(data), writeErr)}}
 	}
 	resp, err := c.recv()
+	if errors.Is(err, errMalformedReply) {
+		c.retireTransport()
+		return nil, fmt.Errorf("%w; execution outcome unknown and unsafe to retry", err)
+	}
 	if err != nil {
 		c.retireTransport()
 		return nil, &OperationalError{CubridError{Code: -1,
@@ -475,7 +533,7 @@ func (c *conn) closeQueryHandle(qh int, gen uint64) {
 	if err != nil {
 		return // best-effort: ignore stale handles and network errors
 	}
-	_ = ParseSimpleResponse(resp)
+	_ = c.replyErr(ParseSimpleResponse(resp))
 }
 
 // execSQL runs a complete SQL string via PrepareAndExecute (FC=41).
@@ -486,7 +544,11 @@ func (c *conn) execSQL(sql string) (*PrepareAndExecuteResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ParsePrepareAndExecute(resp, c.protoVer)
+	res, err := ParsePrepareAndExecute(resp, c.protoVer)
+	if err != nil {
+		return nil, c.replyErr(err)
+	}
+	return res, nil
 }
 
 // ensureStringEscapeModeLocked negotiates the server's no_backslash_escapes
@@ -667,7 +729,7 @@ func (c *conn) prepareLocked(query string) (driver.Stmt, error) {
 	}
 	res, err := ParsePrepare(resp)
 	if err != nil {
-		return nil, err
+		return nil, c.replyErr(err)
 	}
 
 	return &stmt{
@@ -710,36 +772,20 @@ func (c *conn) Begin() (driver.Tx, error) {
 	return &tx{conn: c}, nil
 }
 
-// isolationValue maps a database/sql isolation level to the CUBRID value.
-// Levels CUBRID has no equivalent for are rejected rather than downgraded.
-func isolationValue(level driver.IsolationLevel) (int32, error) {
-	switch sql.IsolationLevel(level) {
-	case sql.LevelReadCommitted:
-		return cubridIsolationReadCommitted, nil
-	case sql.LevelRepeatableRead:
-		return cubridIsolationRepeatableRead, nil
-	case sql.LevelSerializable:
-		return cubridIsolationSerializable, nil
-	}
-	return 0, fmt.Errorf("cubrid: unsupported transaction isolation level %s", sql.IsolationLevel(level))
-}
-
-// BeginTx starts a transaction. Isolation levels CUBRID supports (read
-// committed, repeatable read, serializable) apply to this transaction and the
-// previous level is restored when it ends. Any other level, and ReadOnly,
-// return an error before anything is sent: CUBRID has no read-only
-// transactions, and silently ignoring either option would weaken what the
-// caller asked for.
+// BeginTx implements driver.ConnBeginTx. It starts a transaction like Begin,
+// returning the context's error if it has already ended.
+//
+// The driver does not support isolation levels or read-only transactions yet
+// (#106). A non-default isolation level or ReadOnly returns an error before
+// anything is sent or any connection state changes, as database/sql did
+// before the driver implemented driver.ConnBeginTx, so a caller is never
+// handed a transaction with weaker guarantees than it asked for.
 func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
-	if opts.ReadOnly {
-		return nil, errors.New("cubrid: read-only transactions are not supported")
+	if opts.Isolation != driver.IsolationLevel(sql.LevelDefault) {
+		return nil, errors.New("cubrid: driver does not support non-default isolation level")
 	}
-	var want int32
-	if sql.IsolationLevel(opts.Isolation) != sql.LevelDefault {
-		var err error
-		if want, err = isolationValue(opts.Isolation); err != nil {
-			return nil, err
-		}
+	if opts.ReadOnly {
+		return nil, errors.New("cubrid: driver does not support read-only transactions")
 	}
 
 	c.mu.Lock()
@@ -756,50 +802,8 @@ func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, e
 		return nil, err
 	}
 
-	t := &tx{conn: c}
-	if want != 0 {
-		stopWatch := c.watchContextCancel(ctx)
-		defer stopWatch()
-		prev, err := c.swapIsolationLocked(want)
-		if err != nil {
-			if ctxErr := c.requestErr(); ctxErr != nil {
-				return nil, ctxErr
-			}
-			return nil, err
-		}
-		t.restoreIsolation = prev
-	}
 	c.autoCommit = false
-	return t, nil
-}
-
-// swapIsolationLocked sets the session isolation level to want and returns
-// the level to restore, or 0 if the session already had it. The caller holds
-// c.mu.
-func (c *conn) swapIsolationLocked(want int32) (int32, error) {
-	resp, err := c.sendAndRecv(WriteGetDbParameter(dbParamIsolationLevel, c.casInfo))
-	if err != nil {
-		return 0, err
-	}
-	prev, err := ParseGetDbParameter(resp)
-	if err != nil {
-		return 0, err
-	}
-	if prev == want {
-		return 0, nil
-	}
-	if err := c.setIsolationLocked(want); err != nil {
-		return 0, err
-	}
-	return prev, nil
-}
-
-func (c *conn) setIsolationLocked(level int32) error {
-	resp, err := c.sendAndRecv(WriteSetDbParameter(dbParamIsolationLevel, level, c.casInfo))
-	if err != nil {
-		return err
-	}
-	return ParseSimpleResponse(resp)
+	return &tx{conn: c}, nil
 }
 
 // Ping implements driver.Pinger: it sends GET_DB_VERSION (FC=15) and checks
@@ -842,9 +846,15 @@ func (c *conn) Ping(ctx context.Context) error {
 		if errors.Is(err, driver.ErrBadConn) {
 			return err
 		}
-		return fmt.Errorf("%w: cubrid ping: %v", driver.ErrBadConn, err)
+		return fmt.Errorf("%w: cubrid ping: %w", driver.ErrBadConn, err)
 	}
 	_, err = ParseGetDbVersion(resp)
+	if errors.Is(err, errMalformedReply) {
+		// The session cannot be used; GET_DB_VERSION changed nothing, so
+		// ErrBadConn is safe here as for a lost reply (see above).
+		c.retireTransport()
+		return fmt.Errorf("%w: cubrid ping: %w", driver.ErrBadConn, err)
+	}
 	return err
 }
 
@@ -886,7 +896,7 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []driver.Nam
 		if err = c.ensureStringEscapeModeLocked(); err != nil {
 			return nil, err
 		}
-		interpolatedSQL, err = InterpolateArgsWithMode(query, values, c.stringEscapeMode)
+		interpolatedSQL, err = interpolateArgsWithMode(query, values, c.stringEscapeMode)
 		if err != nil {
 			return nil, err
 		}
@@ -949,7 +959,7 @@ func (c *conn) ExecContext(ctx context.Context, query string, args []driver.Name
 		if err = c.ensureStringEscapeModeLocked(); err != nil {
 			return nil, err
 		}
-		interpolatedSQL, err = InterpolateArgsWithMode(query, values, c.stringEscapeMode)
+		interpolatedSQL, err = interpolateArgsWithMode(query, values, c.stringEscapeMode)
 		if err != nil {
 			return nil, err
 		}
@@ -995,5 +1005,6 @@ func (c *conn) ServerVersion() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return ParseGetDbVersion(resp)
+	version, err := ParseGetDbVersion(resp)
+	return version, c.replyErr(err)
 }

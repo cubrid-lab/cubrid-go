@@ -1,6 +1,6 @@
 services:
   cubrid:
-    image: cubrid/cubrid:${CUBRID_VERSION:-11.2}
+    image: cubrid/cubrid:${CUBRID_VERSION:-11.4}
     environment:
       CUBRID_DB: testdb
     ports:

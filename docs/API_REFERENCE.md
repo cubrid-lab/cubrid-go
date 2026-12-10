@@ -94,10 +94,36 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s]
 
 | Condition | Error |
 |:----------|:------|
-| Invalid URL syntax | `cubrid: invalid DSN "...": <parse error>` |
+| Invalid URL syntax | `cubrid: invalid DSN: cannot parse as a URL` |
+| `@` after the host (in the database name, options or fragment) | `cubrid: invalid DSN: "@" after the host; percent-encode special characters in the password` |
 | Wrong scheme (not `cubrid://`) | `cubrid: DSN scheme must be 'cubrid', got "..."` |
-| Invalid port number | `cubrid: invalid port "...": <parse error>` |
+| Port number does not fit in an `int` | `cubrid: invalid port: value out of range` |
+| Port number outside 1–65535 | `cubrid: invalid port: value out of range (must be between 1 and 65535)` |
+| Invalid `autocommit` value | `cubrid: invalid autocommit: invalid syntax` |
+| Invalid `timeout` value | `cubrid: invalid timeout: not a duration such as 30s` |
 | Missing database name | `cubrid: database name is required in DSN` |
+
+These errors do not include the password. Only the wrong-scheme error quotes
+part of the DSN: the scheme, lowercased. When `cubrid://` is missing, that is
+the text before the first `:`, usually the user name (`dba:secret@...` gives
+`got "dba"`), never the password.
+
+Percent-encode special characters in the user name and password (for example
+`/` as `%2F`, `?` as `%3F`, `#` as `%23`, `%` as `%25`, space as `%20`).
+Unescaped, `/`, `?` or `#` end the user information early: the user name and
+the start of the password become the host and port, and the rest moves into
+the database name, the options or the ignored URL fragment. Such a DSN is
+rejected as an invalid URL, with the `"@" after the host` error, or, when
+the start of the password is digits that are not a valid port, with the port error. For the
+same reason, a database name cannot contain `@`, even percent-encoded as
+`%40`, and an option value cannot contain an unescaped `@`.
+
+Error chains: the invalid URL error does not wrap the `*url.Error` from
+`net/url`, because that error and its reason can repeat parts of the DSN;
+`errors.As` with a `*url.Error` target returns false. The port and
+`autocommit` errors wrap `strconv.ErrRange` and `strconv.ErrSyntax` but no
+longer a `*strconv.NumError`, which quotes the value. The `timeout` error
+wraps no error.
 
 ---
 
@@ -271,7 +297,7 @@ if err := tx.Commit(); err != nil {
 
 > **Behavior**: `Begin()` sets `autoCommit = false`. After `Commit()` or `Rollback()`, auto-commit is restored to the value configured in the DSN (`autocommit`, default `true`). If the CAS rejects the end-of-transaction request, the connection is discarded instead of returned to the pool, because its transaction state is unknown.
 
-> **`sql.TxOptions`**: `db.BeginTx` honors `Isolation` for `sql.LevelReadCommitted`, `sql.LevelRepeatableRead` and `sql.LevelSerializable`. The level applies to the transaction and the session's previous level is restored when it ends. `sql.LevelDefault` keeps the session level. Any other level (read uncommitted, snapshot, linearizable, write committed) and `ReadOnly: true` return an error, because CUBRID has no equivalent and the driver does not downgrade silently.
+> **`sql.TxOptions` are not supported yet**: `db.BeginTx` (and `sql.Conn.BeginTx`) return an error before anything is sent if `ReadOnly` is `true` (`cubrid: driver does not support read-only transactions`) or `Isolation` is anything other than `sql.LevelDefault` (`cubrid: driver does not support non-default isolation level`). `nil` options and the zero value start an ordinary transaction at the session's isolation level. Support for isolation levels is tracked in [#106](https://github.com/cubrid-lab/cubrid-go/issues/106).
 
 ### db.Ping
 
@@ -283,7 +309,7 @@ if err := db.Ping(); err != nil {
 }
 ```
 
-Ping sends a `GET_DB_VERSION` request (FC=15) to the server and expects a version string back, on a pooled connection as well as on a new one. `db.PingContext` honors its context: canceling it, or reaching its deadline, interrupts the request and returns the context's error. If the connection is dead and the driver cannot reconnect (for example, the broker is down), Ping returns an error that matches `driver.ErrBadConn` (`errors.Is`) and names the cause; `database/sql` returns that error, without retrying the ping on another connection, and discards the connection instead of returning it to the pool. A connection whose ping (or query) was interrupted by its context is retired, and the driver's `driver.Validator` implementation makes `database/sql` close it rather than reuse it. Like any request, a ping on an idle connection first checks the CAS with `CHECK_CAS` and reconnects if the CAS dropped the session while the broker is still up.
+Ping sends a `GET_DB_VERSION` request (FC=15) to the server and expects a version string back, on a pooled connection as well as on a new one. `db.PingContext` honors its context: canceling it, or reaching its deadline, interrupts the request and returns the context's error. If the connection is dead and the driver cannot reconnect (for example, the broker is down), or the reply is malformed, Ping returns an error that matches `driver.ErrBadConn` (`errors.Is`) and names the cause; `database/sql` returns that error, without retrying the ping on another connection, and discards the connection instead of returning it to the pool. A connection whose ping (or query) was interrupted by its context is retired, and the driver's `driver.Validator` implementation makes `database/sql` close it rather than reuse it. Like any request, a ping on an idle connection first checks the CAS with `CHECK_CAS` and reconnects if the CAS dropped the session while the broker is still up.
 
 ---
 

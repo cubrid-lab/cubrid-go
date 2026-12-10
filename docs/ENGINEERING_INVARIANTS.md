@@ -23,7 +23,7 @@ cubrid-go must verify its own published interface, negative and failure paths, t
 - [ ] Go-native unit/fuzz/state tests, `go test -race` on affected concurrent code and real CUBRID tests cover both normal and failure cases.
 - [ ] Explicitly cover CAS restart, autocommit, transaction rollback, stale handle invalidation and request cancellation where relevant.
 - [ ] Compare important outcomes to official JDBC on the same server version without copying their API.
-- [ ] Real database assertions must be nonempty, scoped to disposable test databases and accompanied by test counts. The CI's 11.0/11.2 services do not certify every roadmap-supported version.
+- [ ] Real database assertions must be nonempty, scoped to disposable test databases and accompanied by test counts. The CI's single 11.4 service does not certify any other roadmap-supported version.
 - [ ] Verify module import path and external Go consumer before a release; v2+ follows Go semantic import versioning.
 - [ ] No unverified performance claim, unsupported-database label or stale support badge.
 

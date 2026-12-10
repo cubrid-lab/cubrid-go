@@ -4,85 +4,127 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
-	"encoding/binary"
 	"net"
-	"reflect"
+	"strings"
 	"testing"
+	"time"
 )
 
+// writeRecordingConn records whether anything was written to the socket. It
+// supports only Read, Write, Close and the deadline methods; the embedded nil
+// net.Conn panics on anything else.
+type writeRecordingConn struct {
+	net.Conn
+	writes int
+}
+
+func (w *writeRecordingConn) Write(p []byte) (int, error) {
+	w.writes++
+	return len(p), nil
+}
+
+func (w *writeRecordingConn) Read([]byte) (int, error)         { return 0, net.ErrClosed }
+func (w *writeRecordingConn) Close() error                     { return nil }
+func (w *writeRecordingConn) SetDeadline(time.Time) error      { return nil }
+func (w *writeRecordingConn) SetReadDeadline(time.Time) error  { return nil }
+func (w *writeRecordingConn) SetWriteDeadline(time.Time) error { return nil }
+
 func TestBeginTxRejectsUnsupportedOptions(t *testing.T) {
-	for name, opts := range map[string]driver.TxOptions{
-		"read only":        {ReadOnly: true},
-		"read uncommitted": {Isolation: driver.IsolationLevel(sql.LevelReadUncommitted)},
-		"snapshot":         {Isolation: driver.IsolationLevel(sql.LevelSnapshot)},
-		"linearizable":     {Isolation: driver.IsolationLevel(sql.LevelLinearizable)},
+	levels := []sql.IsolationLevel{
+		sql.LevelReadUncommitted,
+		sql.LevelReadCommitted,
+		sql.LevelWriteCommitted,
+		sql.LevelRepeatableRead,
+		sql.LevelSnapshot,
+		sql.LevelSerializable,
+		sql.LevelLinearizable,
+	}
+	cases := []struct {
+		name string
+		opts driver.TxOptions
+		want string
+	}{
+		{"read only", driver.TxOptions{ReadOnly: true}, "read-only transactions"},
+		{"level and read only", driver.TxOptions{Isolation: driver.IsolationLevel(sql.LevelSerializable), ReadOnly: true}, "non-default isolation level"},
+		{"out of range level", driver.TxOptions{Isolation: driver.IsolationLevel(99)}, "non-default isolation level"},
+		{"negative level", driver.TxOptions{Isolation: driver.IsolationLevel(-1)}, "non-default isolation level"},
+	}
+	for _, l := range levels {
+		cases = append(cases, struct {
+			name string
+			opts driver.TxOptions
+			want string
+		}{l.String(), driver.TxOptions{Isolation: driver.IsolationLevel(l)}, "non-default isolation level"})
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sock := &writeRecordingConn{}
+			c := &conn{socket: sock, autoCommit: true}
+			tx, err := c.BeginTx(context.Background(), tc.opts)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("BeginTx(%+v) = %v, %v; want error containing %q", tc.opts, tx, err, tc.want)
+			}
+			if tx != nil {
+				t.Fatalf("BeginTx returned a transaction with the error")
+			}
+			if !c.autoCommit {
+				t.Fatalf("a rejected BeginTx changed autoCommit")
+			}
+			if sock.writes != 0 {
+				t.Fatalf("a rejected BeginTx wrote %d times to the socket", sock.writes)
+			}
+		})
+	}
+}
+
+func TestBeginTxAcceptsDefaultOptions(t *testing.T) {
+	for _, opts := range []driver.TxOptions{
+		{},
+		{Isolation: driver.IsolationLevel(sql.LevelDefault), ReadOnly: false},
 	} {
-		// No socket: the options must be rejected before anything is sent.
-		c := &conn{autoCommit: true}
-		if tx, err := c.BeginTx(context.Background(), opts); err == nil || tx != nil {
-			t.Errorf("%s: BeginTx = %v, %v; want an error", name, tx, err)
+		sock := &writeRecordingConn{}
+		c := &conn{socket: sock, autoCommit: true}
+		tx, err := c.BeginTx(context.Background(), opts)
+		if err != nil || tx == nil {
+			t.Fatalf("BeginTx(%+v) = %v, %v; want a transaction", opts, tx, err)
 		}
-		if !c.autoCommit {
-			t.Errorf("%s: autocommit changed by a rejected BeginTx", name)
+		if c.autoCommit {
+			t.Fatalf("expected autoCommit=false after BeginTx")
+		}
+		if sock.writes != 0 {
+			t.Fatalf("BeginTx wrote %d times to the socket", sock.writes)
 		}
 	}
 }
 
-// TestBeginTxAppliesAndRestoresIsolation checks the request sequence: read
-// the session level, set the requested one, end the transaction, put the
-// previous level back.
-func TestBeginTxAppliesAndRestoresIsolation(t *testing.T) {
-	client, server := net.Pipe()
-	t.Cleanup(func() { _ = client.Close(); _ = server.Close() })
-	c := &conn{socket: client, autoCommit: true, defaultAutoCommit: true, protoVer: ProtoVersion}
-	c.casInfo[0] = 1 // keep checkReconnect from probing
+// TestDBBeginTxRejectsUnsupportedOptions checks the database/sql path: the
+// error reaches the caller and the connection stays usable for a default
+// transaction afterwards.
+func TestDBBeginTxRejectsUnsupportedOptions(t *testing.T) {
+	db := sql.OpenDB(fixedConnector{c: &conn{socket: &writeRecordingConn{}, autoCommit: true}})
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 
-	type req struct {
-		fc    byte
-		value int32 // SET_DB_PARAMETER value
+	if _, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true}); err == nil ||
+		!strings.Contains(err.Error(), "read-only transactions") {
+		t.Fatalf("ReadOnly: got %v", err)
 	}
-	got := make(chan []req, 1)
-	go func() {
-		var seen []req
-		defer func() { got <- seen }()
-		for i := 0; i < 4; i++ {
-			fc, body, err := readRequest(server)
-			if err != nil {
-				return
-			}
-			r := req{fc: fc}
-			reply := simpleResponsePacket(0)
-			switch fc {
-			case FuncGetDbParameter:
-				w := newPacketWriter()
-				w.writeInt(0)
-				w.writeInt(cubridIsolationReadCommitted)
-				reply = append(buildProtocolHeader(len(w.toBytes()), [SizeCASInfo]byte{1}), w.toBytes()...)
-			case FuncSetDbParameter:
-				r.value = int32(binary.BigEndian.Uint32(body[12:16])) // after addInt(param), addInt(value) length prefix
-			}
-			seen = append(seen, r)
-			_, _ = server.Write(reply)
-		}
-	}()
-
-	tx, err := c.BeginTx(context.Background(), driver.TxOptions{Isolation: driver.IsolationLevel(sql.LevelSerializable)})
+	if _, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable}); err == nil ||
+		!strings.Contains(err.Error(), "non-default isolation level") {
+		t.Fatalf("Serializable: got %v", err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		t.Fatalf("BeginTx: %v", err)
+		t.Fatalf("default BeginTx after rejections: %v", err)
 	}
-	if err := tx.Commit(); err != nil {
-		t.Fatalf("Commit: %v", err)
-	}
-	want := []req{
-		{FuncGetDbParameter, 0},
-		{FuncSetDbParameter, cubridIsolationSerializable},
-		{FuncEndTran, 0},
-		{FuncSetDbParameter, cubridIsolationReadCommitted},
-	}
-	if seen := <-got; !reflect.DeepEqual(seen, want) {
-		t.Fatalf("requests = %v, want %v", seen, want)
-	}
-	if !c.IsValid() {
-		t.Fatalf("connection retired after a clean transaction")
-	}
+	// The fake socket has no reply, so END_TRAN fails; only the cleanup matters.
+	_ = tx.Rollback()
 }
+
+// fixedConnector hands out one prepared driver connection.
+type fixedConnector struct{ c *conn }
+
+func (f fixedConnector) Connect(context.Context) (driver.Conn, error) { return f.c, nil }
+func (f fixedConnector) Driver() driver.Driver                        { return &Driver{} }

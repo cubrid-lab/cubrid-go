@@ -110,8 +110,8 @@ docker compose down
 ```
 
 The live tests connect to `cubrid://dba:@localhost:33000/testdb?autocommit=true` unless the
-test-only `CUBRID_GO_TEST_DSN` variable names another Go `cubrid://` URL. CI also sets the
-JDBC-style `CUBRID_TEST_DSN`; the Go integration helper does not read that variable. Each test creates its own
+test-only `CUBRID_GO_TEST_DSN` variable names another Go `cubrid://` URL. CI uses the default
+DSN. The JDBC-style `CUBRID_TEST_DSN` is not read by the Go integration helper. Each test creates its own
 tables named `go_test_<purpose>_<random hex>` with a plain `CREATE TABLE` and drops only those in
 `t.Cleanup`; it never drops or reuses a pre-existing table (such as a fixed `go_test_basic`), and a
 failing cleanup `DROP` fails the test.

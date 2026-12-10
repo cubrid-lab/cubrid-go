@@ -1,7 +1,11 @@
 package cubrid
 
 import (
+	"context"
+	"database/sql"
 	"net"
+	"net/url"
+	"os"
 	"testing"
 )
 
@@ -65,5 +69,100 @@ func TestTxEndRejectedRetiresConn(t *testing.T) {
 		if c.autoCommit != true {
 			t.Errorf("rollback=%v: autoCommit not restored", rollback)
 		}
+	}
+}
+
+// TestTxEndRestoresDSNAutocommitThroughOpen opens real connections through
+// Driver.Open, so the DSN's autocommit value must reach the connection, and
+// checks the mode after a transaction ends for both DSN values.
+func TestTxEndRestoresDSNAutocommitThroughOpen(t *testing.T) {
+	for _, def := range []bool{true, false} {
+		for _, rollback := range []bool{false, true} {
+			f := newFakeCAS(t)
+			dsn := f.dsn()
+			if !def {
+				dsn += "&autocommit=false"
+			}
+			dc, err := (&Driver{}).Open(dsn)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			c := dc.(*conn)
+			dt, err := c.Begin()
+			if err != nil {
+				t.Fatalf("Begin: %v", err)
+			}
+			if rollback {
+				err = dt.Rollback()
+			} else {
+				err = dt.Commit()
+			}
+			if err != nil {
+				t.Fatalf("autocommit=%v rollback=%v: end: %v", def, rollback, err)
+			}
+			if c.autoCommit != def {
+				t.Errorf("autocommit=%v rollback=%v: autoCommit after the transaction = %v", def, rollback, c.autoCommit)
+			}
+			_ = c.Close()
+		}
+	}
+}
+
+// TestAutocommitFalseRestoredAfterTxIntegration checks against a live server
+// that a connection opened with autocommit=false does not start
+// autocommitting after its first transaction: an INSERT after a rolled-back
+// transaction stays invisible to another session until it is committed.
+func TestAutocommitFalseRestoredAfterTxIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+	db := openIntegrationDB(t)
+	tbl := newOwnedTable(t, db, "acoff", "id INT")
+
+	dsn := os.Getenv("CUBRID_GO_TEST_DSN")
+	if dsn == "" {
+		dsn = defaultIntegrationDSN
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("parse DSN: %v", err)
+	}
+	q := u.Query()
+	q.Set("autocommit", "false")
+	u.RawQuery = q.Encode()
+	manual, err := sql.Open("cubrid", u.String())
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer manual.Close()
+	ctx := context.Background()
+	mc, err := manual.Conn(ctx)
+	if err != nil {
+		t.Fatalf("Conn: %v", err)
+	}
+	defer mc.Close()
+
+	sqlTx, err := mc.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	if err := sqlTx.Rollback(); err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	if _, err := mc.ExecContext(ctx, "INSERT INTO "+tbl+" VALUES (1)"); err != nil {
+		t.Fatalf("INSERT: %v", err)
+	}
+	var n int
+	if err := db.QueryRow("SELECT COUNT(*) FROM " + tbl).Scan(&n); err != nil {
+		t.Fatalf("COUNT from another session: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("another session sees %d rows before the commit: the INSERT was autocommitted", n)
+	}
+	// End the implicit transaction so the table can be dropped.
+	if err := mc.Raw(func(dc any) error {
+		return (&tx{conn: dc.(*conn)}).Rollback()
+	}); err != nil {
+		t.Fatalf("rollback the implicit transaction: %v", err)
 	}
 }
