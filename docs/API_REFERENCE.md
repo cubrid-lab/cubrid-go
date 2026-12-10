@@ -98,6 +98,7 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s]
 | `@` after the host (in the database name, options or fragment) | `cubrid: invalid DSN: "@" after the host; percent-encode special characters in the password` |
 | Wrong scheme (not `cubrid://`) | `cubrid: DSN scheme must be 'cubrid', got "..."` |
 | Port number does not fit in an `int` | `cubrid: invalid port: value out of range` |
+| Port number outside 1–65535 | `cubrid: invalid port: value out of range (must be between 1 and 65535)` |
 | Invalid `autocommit` value | `cubrid: invalid autocommit: invalid syntax` |
 | Invalid `timeout` value | `cubrid: invalid timeout: not a duration such as 30s` |
 | Missing database name | `cubrid: database name is required in DSN` |
@@ -113,7 +114,7 @@ Unescaped, `/`, `?` or `#` end the user information early: the user name and
 the start of the password become the host and port, and the rest moves into
 the database name, the options or the ignored URL fragment. Such a DSN is
 rejected as an invalid URL, with the `"@" after the host` error, or, when
-the start of the password is too many digits for a port, with the port error. For the
+the start of the password is digits that are not a valid port, with the port error. For the
 same reason, a database name cannot contain `@`, even percent-encoded as
 `%40`, and an option value cannot contain an unescaped `@`.
 

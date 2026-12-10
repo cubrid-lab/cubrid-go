@@ -171,6 +171,18 @@ func TestParseDSN_InvalidDSNDoesNotLeakPassword(t *testing.T) {
 			wantErrPrefix: "cubrid: invalid DSN",
 		},
 		{
+			name:          "password starting with 0 moved into port 0",
+			dsn:           "cubrid://dba:0/s3cr3t@localhost:33000/testdb",
+			secret:        "s3cr3t",
+			wantErrPrefix: "cubrid: invalid port",
+		},
+		{
+			name:          "digit-only password moved into a port above 65535",
+			dsn:           "cubrid://dba:98765/s3cr3t@localhost:33000/testdb",
+			secret:        "98765",
+			wantErrPrefix: "cubrid: invalid port",
+		},
+		{
 			name:          "digit-only password moved into an out-of-range port",
 			dsn:           "cubrid://dba:98765432109876543210/x@localhost:33000/testdb",
 			secret:        "98765432109876543210",
@@ -238,5 +250,50 @@ func TestParseDSN_InvalidTimeoutMessage(t *testing.T) {
 	}
 	if errors.Unwrap(err) != nil {
 		t.Fatalf("parseDSN error %q wraps %v, which quotes the value", err, errors.Unwrap(err))
+	}
+}
+
+func TestParseDSN_PortRange(t *testing.T) {
+	tests := []struct {
+		name     string
+		dsn      string
+		wantPort int
+		wantErr  string
+	}{
+		{name: "explicit port 1 accepted", dsn: "cubrid://dba@localhost:1/testdb", wantPort: 1},
+		{name: "explicit default port 33000 accepted", dsn: "cubrid://dba@localhost:33000/testdb", wantPort: 33000},
+		{name: "explicit port 65535 accepted", dsn: "cubrid://dba@localhost:65535/testdb", wantPort: 65535},
+		{name: "omitted port keeps default 33000", dsn: "cubrid://dba@localhost/testdb", wantPort: 33000},
+		{name: "port 0 rejected", dsn: "cubrid://dba@localhost:0/testdb",
+			wantErr: "cubrid: invalid port: value out of range (must be between 1 and 65535)"},
+		{name: "port 65536 rejected", dsn: "cubrid://dba@localhost:65536/testdb",
+			wantErr: "cubrid: invalid port: value out of range (must be between 1 and 65535)"},
+		{name: "nonnumeric port still rejected", dsn: "cubrid://dba@localhost:abc/testdb",
+			wantErr: "cubrid: invalid DSN: cannot parse as a URL"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := parseDSN(tt.dsn)
+			if tt.wantErr != "" {
+				if err == nil || err.Error() != tt.wantErr {
+					t.Fatalf("parseDSN(%q) error = %v, want %q", tt.dsn, err, tt.wantErr)
+				}
+				if tt.wantErr != "cubrid: invalid DSN: cannot parse as a URL" && !errors.Is(err, strconv.ErrRange) {
+					t.Fatalf("parseDSN(%q) error %q does not wrap strconv.ErrRange", tt.dsn, err)
+				}
+				if cfg != nil {
+					t.Fatalf("parseDSN(%q) cfg = %#v, want nil on error", tt.dsn, cfg)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseDSN(%q) unexpected error: %v", tt.dsn, err)
+			}
+			if cfg.port != tt.wantPort || cfg.host != "localhost" || cfg.database != "testdb" {
+				t.Errorf("parseDSN(%q) = host %q port %d database %q, want localhost %d testdb",
+					tt.dsn, cfg.host, cfg.port, cfg.database, tt.wantPort)
+			}
+		})
 	}
 }

@@ -108,6 +108,11 @@ func parseDSN(dsn string) (*config, error) {
 			}
 			return nil, fmt.Errorf("cubrid: invalid port: %w", err)
 		}
+		if p < 1 || p > 65535 {
+			// Not quoted either, for the same reason: the "port" can be the
+			// start of a digit-only password.
+			return nil, fmt.Errorf("cubrid: invalid port: %w (must be between 1 and 65535)", strconv.ErrRange)
+		}
 		cfg.port = p
 	}
 
