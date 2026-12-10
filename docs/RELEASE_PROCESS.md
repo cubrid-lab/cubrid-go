@@ -59,10 +59,12 @@ notes.
 
 ## Baseline
 
-`.release-please-manifest.json` starts at `0.2.1`, the latest published tag.
-Release Please finds the GitHub Release whose tag is `v0.2.1`
-(`include-component-in-tag: false`, default `v` prefix) and collects commits
-after it, so no `bootstrap-sha` or `last-release-sha` is configured.
+`.release-please-manifest.json` records the latest released version (`0.3.0`).
+Release Please was adopted with the manifest at `0.2.1`; each merged Release PR
+updates it. Release Please finds the GitHub Release whose tag is
+`v<manifest version>` (`include-component-in-tag: false`, default `v` prefix)
+and collects commits after it, so no `bootstrap-sha` or `last-release-sha` is
+configured.
 
 ## One release at a time
 
@@ -102,9 +104,9 @@ the note. See [RELEASE_NOTES_QUALITY.md](RELEASE_NOTES_QUALITY.md).
   GitHub Release description.
 - Merging the note before the tag exists is safe: the sync workflow skips
   versions that have no GitHub Release.
-- For the first release under the new module path, repoint the README's
-  "Import path change" link from `CHANGELOG.md#upgrade-notes` to
-  `docs/releases/vX.Y.Z.md#upgrade-notes` in the same PR. The CHANGELOG anchor
+- The README's "Import path change" link points to
+  `docs/releases/v0.3.0.md#upgrade-notes`, the note of the first release under
+  the new module path. Keep it there: a `CHANGELOG.md#upgrade-notes` anchor
   moves once a later version adds its own `### Upgrade notes`.
 
 The merge pushes to `main` and regenerates the Release PR, so do the next step
@@ -128,8 +130,11 @@ and check them again before merging.
 
 #### First Release PR: fold the curated `[Unreleased]` section
 
+This was done in the v0.3.0 Release PR, and `CHANGELOG.md` no longer has an
+`[Unreleased]` section. The steps are kept for reference.
+
 Before Release Please was adopted, `CHANGELOG.md` was edited by hand, and its
-`## [Unreleased]` section holds curated entries, including the upgrade notes
+`## [Unreleased]` section held curated entries, including the upgrade notes
 for the module path move to `github.com/cubrid-lab/cubrid-go`. Release Please
 inserts its new version section above the first version heading, which is
 `## [Unreleased]`, and leaves the rest of the file unchanged.
