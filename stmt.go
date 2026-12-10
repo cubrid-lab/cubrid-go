@@ -74,7 +74,7 @@ func (s *stmt) sqlForExecLocked(args []driver.Value) (string, error) {
 	if err := s.conn.ensureStringEscapeModeLocked(); err != nil {
 		return "", err
 	}
-	return InterpolateArgsWithMode(s.query, args, s.conn.stringEscapeMode)
+	return interpolateArgsWithMode(s.query, args, s.conn.stringEscapeMode)
 }
 
 // NumInput returns the number of ? placeholders the server found during Prepare.
@@ -171,7 +171,7 @@ func (s *stmt) execLocked(ctx context.Context, args []driver.Value) (driver.Resu
 		}
 		res, err = ParseExecute(resp, s.columns, s.stmtType, s.conn.protoVer)
 		if err != nil {
-			return nil, err
+			return nil, s.conn.replyErr(err)
 		}
 	}
 
@@ -290,7 +290,7 @@ func (s *stmt) queryLocked(ctx context.Context, args []driver.Value) (driver.Row
 		}
 		res, err := ParseExecute(resp, s.columns, s.stmtType, s.conn.protoVer)
 		if err != nil {
-			return nil, err
+			return nil, s.conn.replyErr(err)
 		}
 		totalCount = res.TotalTupleCount
 		tupleCount = res.TupleCount

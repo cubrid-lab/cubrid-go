@@ -13,7 +13,7 @@ import (
 
 // defaultIntegrationDSN is the server the live tests use unless
 // CUBRID_GO_TEST_DSN names another one (a Go cubrid:// URL, unlike the
-// JDBC-style CUBRID_TEST_DSN that CI also sets).
+// JDBC-style CUBRID_TEST_DSN, which the helper does not read).
 const defaultIntegrationDSN = "cubrid://dba:@localhost:33000/testdb?autocommit=true"
 
 // openIntegrationDB opens the live test database. It is closed in

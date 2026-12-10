@@ -72,19 +72,19 @@ Release automation may prepare a candidate PR, but **must not skip the review, r
 
 **Scope:** This is a policy requirement. Existing green CI runs are not reclassified as complete integration evidence. Implementation of new CI jobs, server provisioning and tests must be separately reviewed. No automatic 1.0 release is authorized by this document.
 
-**Go-specific current evidence:** `.github/workflows/ci.yml` provisions CUBRID `11.0` and `11.2` and runs `go test -v -run Integration ./...`. Extend this into a release-specific gate that reports which real integration tests executed, checks intended supported version boundaries (the advertised `10.2–11.4` range has **not** been proved by those two lanes), and verifies race/reconnect/cancellation and driver `ErrBadConn` behavior. Separate ordinary PR CI from the final release candidate matrix.
+**Go-specific current evidence:** `.github/workflows/ci.yml` provisions a single CUBRID `11.4` service for ordinary pull requests and `main` and runs `go test -json -run Integration ./...`, failing on zero passed or any skipped top-level test. Extend this into a release-specific gate that reports which real integration tests executed, checks intended supported version boundaries (the advertised `10.2–11.4` range has **not** been proved by that single 11.4 lane), and verifies race/reconnect/cancellation and driver `ErrBadConn` behavior. Separate ordinary PR CI from the final release candidate matrix.
 
 Related current issues: [#39](https://github.com/cubrid-lab/cubrid-go/issues/39), [#41](https://github.com/cubrid-lab/cubrid-go/issues/41), [#43](https://github.com/cubrid-lab/cubrid-go/issues/43).
 
-## 1.0 release gate
+## Stability bar for any future 1.0 proposal
 
-A 1.0 release requires: a reviewed/frozen public interface, documented supported runtime and CUBRID matrix, real-database evidence for advertised database behavior, transaction/result/precision/error correctness, packaged consumer/install test, reproducible CI, explicit unsupported features, and upgrade instructions from 0.x. Documentation or test-count badges alone do not satisfy this gate.
+No 1.0 release is planned or targeted (see [`ROADMAP.md`](../ROADMAP.md)); releases continue on the 0.x line. Should a 1.0 ever be proposed, it would require: a reviewed/frozen public interface, documented supported runtime and CUBRID matrix, real-database evidence for advertised database behavior, transaction/result/precision/error correctness, packaged consumer/install test, reproducible CI, explicit unsupported features, and upgrade instructions from 0.x. Documentation or test-count badges alone do not satisfy this gate.
 
 Design PRs may be developed as drafts in parallel, but **must not be treated as implementing or approving a release contract**. Do not remove, overwrite or silently narrow an existing 0.x public feature while preparing this policy.
 
 ## Go `database/sql` driver policy
 
-- Current published version `v0.2.1`, `go.mod` declares `go 1.21`. The **module path is `github.com/cubrid-lab/cubrid-go`** on `main`, matching the repository; this path ships with the next 0.x minor release. `v0.2.1` and earlier were published as `github.com/cubrid-labs/cubrid-go` and remain fetchable under that old path. Release preflight for the first release under the new path must confirm that `go get github.com/cubrid-lab/cubrid-go@<tag>` resolves through the module proxy and that an external consumer builds with the new import path.
+- Current published version `v0.3.0`, `go.mod` declares `go 1.21`. The **module path is `github.com/cubrid-lab/cubrid-go`**, matching the repository; `v0.3.0` is the first release under this path. `v0.2.1` and earlier were published as `github.com/cubrid-labs/cubrid-go` and remain fetchable under that old path. Release preflight must keep confirming that `go get github.com/cubrid-lab/cubrid-go@<tag>` resolves through the module proxy and that an external consumer builds with the new import path.
 - Treat `database/sql/driver` compatibility as the public behavioral contract: Context cancellation, `driver.ErrBadConn` retry-before-send, transaction and connection ownership, statement/rows handles, `sql.Result` and typed scans.
 - Go `*sql.DB` owns pool management; `cubrid-go` owns physical CAS sessions. A fix that replays an uncertain DML statement after a timeout is **not** backward-compatible correctness.
 - Use Go's **Semantic Import Versioning**. For v0/v1 the existing module import path has no `/v1`; for a future v2 release, the module path/imports need `/v2` and a worked migration guide. See https://go.dev/ref/mod#major-version-suffixes.

@@ -14,9 +14,10 @@ func (t *tx) Rollback() error { return t.end(TxRollback) }
 // end sends END_TRAN and returns the connection to the autocommit mode its
 // DSN configured, not to a hard-coded true.
 //
-// If the CAS rejects END_TRAN, the transaction state is unknown and the
-// session may still hold an open transaction. The connection is retired so
-// database/sql (via IsValid) never hands it to another caller.
+// If the CAS rejects END_TRAN, or its reply is malformed, the transaction
+// state is unknown and the session may still hold an open transaction. The
+// connection is retired so database/sql (via IsValid) never hands it to
+// another caller.
 func (t *tx) end(kind byte) error {
 	c := t.conn
 	c.mu.Lock()

@@ -27,7 +27,7 @@ Before implementation changes are treated as approved, establish each of the fol
 - [ ] **Schema/migration contract (where applicable):** CUBRID DDL, introspection, reversible behavior, destructive change guardrails.
 - [ ] **Security and operations:** credentials/log redaction, timeout limits, resource bounds, cancellation behavior and diagnostics.
 - [ ] **Verification design:** red/green cases (below), real CUBRID versions, non-vacuous failure gate, independent JDBC semantic comparison when appropriate.
-- [ ] **Release readiness:** published package and supported consumer matrix, reviewed release notes, stable 1.0 exit conditions.
+- [ ] **Release readiness:** published package and supported consumer matrix, reviewed release notes, release-gate exit conditions for the 0.x line (see `docs/RELEASE_POLICY.md`).
 - [ ] **Upstream feasibility:** independently verify the actual driver/protocol API feasibility and unsupported methods before committing to architecture.
 - [ ] **Review approval:** maintainers explicitly approve the language-native architecture ADR, test contract and open blockers; no speculative sign-off.
 

@@ -19,6 +19,17 @@ jobs:
           go-version: "1.22"
       - name: Go vet
         run: go vet ./...
+      - name: Go vet (GORM dialector module)
+        working-directory: dialector
+        run: go vet ./...
+      - name: Driver module requires only the standard library
+        run: |
+          modules=$(go list -m all)
+          if [ "$modules" != "github.com/cubrid-lab/cubrid-go" ]; then
+            echo "::error::The driver module must not require other modules. Put GORM or other third-party code in its own module (see dialector/go.mod)."
+            echo "$modules"
+            exit 1
+          fi
       - name: Go fmt check
         run: |
           if [ -n "$(gofmt -l .)" ]; then
@@ -42,22 +53,24 @@ jobs:
         run: go mod download
       - name: Run tests
         run: go test -v -short -coverprofile=coverage.out ./...
+      - name: Test the GORM dialector module
+        working-directory: dialector
+        run: go test -short ./...
       - name: Run race detector on the latest tested Go version
         if: matrix.go-version == '1.22'
         run: go test -race -short ./...
       - name: Show coverage
         run: go tool cover -func=coverage.out
 
+  # Ordinary PR/main live check: one CUBRID 11.4 server. This does not verify
+  # 10.x, 11.0 or 11.2; older versions are not covered by any automated job
+  # yet, which is the planned release gate (#63).
   integration:
     runs-on: ubuntu-latest
     needs: [lint, test]
-    strategy:
-      fail-fast: false
-      matrix:
-        cubrid-version: ["11.2", "11.0"]
     services:
       cubrid:
-        image: cubrid/cubrid:${{ matrix.cubrid-version }}
+        image: cubrid/cubrid:11.4
         env:
           CUBRID_DB: testdb
         ports:
@@ -75,7 +88,43 @@ jobs:
           go-version: "1.22"
       - name: Download dependencies
         run: go mod download
+      - name: Record CUBRID server and image version
+        run: |
+          set -euo pipefail
+          id="${{ job.services.cubrid.id }}"
+          [ -n "$id" ] || { echo "::error::CUBRID service container not found"; exit 1; }
+          image_id="$(docker inspect --format '{{.Image}}' "$id")"
+          engine="$(docker exec "$id" cubrid_rel | grep -m1 -E '^CUBRID [0-9]+\.[0-9]+')" || true
+          [ -n "$engine" ] || { echo "::error::could not read the CUBRID engine version"; exit 1; }
+          digest="$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image_id" | grep -m1 '^cubrid/cubrid@')" || digest="(none; local image id $image_id)"
+          {
+            echo "### CUBRID live-test server"
+            echo "- Image tag: cubrid/cubrid:11.4 (a moving tag, not a patch pin)"
+            echo "- Image digest: $digest"
+            echo "- Engine: $engine"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Wait for the CUBRID broker to answer SQL
+        run: |
+          # The service health check only proves csql works inside the container, and a TCP
+          # connect to the published port succeeds even with no broker behind it. Retry a real
+          # driver connection and query until it works.
+          for _ in $(seq 1 30); do
+            go test -count=1 -run '^TestDatabaseSQLIntegration$' . >/dev/null 2>&1 && exit 0
+            sleep 4
+          done
+          echo "::error::CUBRID broker never answered a driver query"
+          exit 1
       - name: Run integration tests
-        env:
-          CUBRID_TEST_DSN: "CUBRID:localhost:33000:testdb:::"
-        run: go test -v -run Integration ./...
+        run: |
+          set -euo pipefail
+          go test -json -count=1 -run Integration ./... > integration.json || status=$?
+          jq -r 'select(.Action=="output") | .Output' integration.json
+          jq -r 'select(.Action=="pass" and .Test != null and (.Test | contains("/") | not)) | "PASS " + .Test' integration.json | tee -a "$GITHUB_STEP_SUMMARY"
+          # Zero matches, a skipped live test or a failure must fail the job.
+          passed="$(jq -s '[.[] | select(.Action=="pass" and .Test != null and (.Test | contains("/") | not) and (.Test | test("Integration")))] | length' integration.json)"
+          # Subtests are excluded on purpose: TestOwnedTableFixtureIntegration/stops_after_an_error skips itself deliberately.
+          skipped="$(jq -s '[.[] | select(.Action=="skip" and .Test != null and (.Test | contains("/") | not))] | length' integration.json)"
+          echo "Integration tests passed: $passed, skipped: $skipped" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "${status:-0}" -eq 0 ] || { echo "::error::go test failed (exit ${status})"; exit 1; }
+          [ "$passed" -gt 0 ] || { echo "::error::No Integration test ran"; exit 1; }
+          [ "$skipped" -eq 0 ] || { echo "::error::A live test was skipped"; exit 1; }
