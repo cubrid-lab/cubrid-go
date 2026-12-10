@@ -10,7 +10,6 @@ import (
 	"math"
 	"net"
 	"runtime"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -61,8 +60,8 @@ func assertMalformed(t *testing.T, err error) {
 	if err == nil {
 		t.Fatalf("got nil error, want a malformed-reply error")
 	}
-	if !strings.Contains(err.Error(), "malformed CAS reply") {
-		t.Fatalf("error %q does not report a malformed CAS reply", err)
+	if !errors.Is(err, errMalformedReply) {
+		t.Fatalf("error %q does not wrap errMalformedReply", err)
 	}
 }
 
@@ -116,11 +115,17 @@ func TestParsersRejectMalformedReplies(t *testing.T) {
 		{"PREPARE_AND_EXECUTE tuple count beyond reply", prepAndExec, withBodyInt(pae, p+18, math.MaxInt32)},
 		{"PREPARE_AND_EXECUTE value size beyond reply", prepAndExec, withBodyInt(withStringColumn(pae), p+34, 1<<30)},
 		{"PREPARE_AND_EXECUTE truncated value", prepAndExec, truncatedBody(pae, p+36)},
+		{"PREPARE_AND_EXECUTE truncated inside fetch code", prepAndExec, truncatedBody(pae, p+16)},
+		{"PREPARE_AND_EXECUTE truncated after fetch code", prepAndExec, truncatedBody(pae, p+18)},
+		{"PREPARE_AND_EXECUTE truncated inside tuple count", prepAndExec, truncatedBody(pae, p+21)},
 		{"EXECUTE negative result count", executeUpdate, withBodyInt(upd, 5, -1)},
 		{"EXECUTE result count beyond reply", executeUpdate, withBodyInt(upd, 5, math.MaxInt32)},
 		{"EXECUTE negative tuple count", execute, withBodyInt(exec, 18, -1)},
 		{"EXECUTE tuple count beyond reply", execute, withBodyInt(exec, 18, math.MaxInt32)},
 		{"EXECUTE value size beyond reply", execute, withBodyInt(exec, 34, 1<<30)},
+		{"EXECUTE truncated inside fetch code", execute, truncatedBody(exec, 16)},
+		{"EXECUTE truncated after fetch code", execute, truncatedBody(exec, 18)},
+		{"EXECUTE truncated inside tuple count", execute, truncatedBody(exec, 21)},
 		{"FETCH negative tuple count", fetchRows, withBodyInt(fetch, 4, -1)},
 		{"FETCH tuple count beyond reply", fetchRows, withBodyInt(fetch, 4, math.MaxInt32)},
 		{"FETCH value size beyond reply", fetchRows, withBodyInt(fetch, 20, 1<<30)},
@@ -315,12 +320,14 @@ func TestMalformedRepliesRetireConnection(t *testing.T) {
 		{name: "PREPARE_AND_EXECUTE tuple count beyond reply", fc: FuncPrepareAndExecute, mutate: bodyInt(p+18, math.MaxInt32), run: query},
 		{name: "PREPARE_AND_EXECUTE value size beyond reply", fc: FuncPrepareAndExecute, mutate: bodyInt(p+34, 1<<30), run: query, strCol: true},
 		{name: "PREPARE_AND_EXECUTE oversized DATA_LENGTH", fc: FuncPrepareAndExecute, mutate: oversizedFrame, run: query},
+		{name: "PREPARE_AND_EXECUTE truncated after fetch code", fc: FuncPrepareAndExecute, mutate: truncate(p + 18), run: query},
 		{name: "EXECUTE negative result count", fc: FuncExecute, mutate: bodyInt(5, -1), run: stmtExec},
 		{name: "EXECUTE result count beyond reply", fc: FuncExecute, mutate: bodyInt(5, math.MaxInt32), run: stmtExec},
 		{name: "EXECUTE oversized DATA_LENGTH", fc: FuncExecute, mutate: oversizedFrame, run: stmtExec},
 		{name: "EXECUTE negative tuple count", fc: FuncExecute, mutate: bodyInt(18, -1), run: stmtQuery},
 		{name: "EXECUTE tuple count beyond reply", fc: FuncExecute, mutate: bodyInt(18, math.MaxInt32), run: stmtQuery},
 		{name: "EXECUTE value size beyond reply", fc: FuncExecute, mutate: bodyInt(34, 1<<30), run: stmtQuery, strCol: true},
+		{name: "EXECUTE truncated after fetch code", fc: FuncExecute, mutate: truncate(18), run: stmtQuery},
 		{name: "FETCH negative tuple count", fc: FuncFetch, mutate: bodyInt(4, -1), run: fetch},
 		{name: "FETCH tuple count beyond reply", fc: FuncFetch, mutate: bodyInt(4, math.MaxInt32), run: fetch},
 		{name: "FETCH value size beyond reply", fc: FuncFetch, mutate: bodyInt(20, 1<<30), run: fetch, strCol: true},

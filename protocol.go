@@ -381,7 +381,10 @@ func ParsePrepareAndExecute(data []byte, protoVersion int) (*PrepareAndExecuteRe
 		reader.parseInt() // shard_id
 	}
 
-	if res.StatementType == StmtSelect && reader.bytesRemaining() >= SizeInt*2 {
+	// The inline fetch section (fetch_code, tuple count, rows) is read
+	// whenever any bytes are left; a reply that ends inside it is malformed,
+	// not a result with zero rows.
+	if res.StatementType == StmtSelect && reader.bytesRemaining() > 0 {
 		reader.parseInt() // fetch_code
 		res.TupleCount = int(reader.parseInt())
 		if res.TupleCount < 0 {
@@ -677,7 +680,10 @@ func ParseExecute(
 		reader.parseInt() // shard_id
 	}
 
-	if stmtType == StmtSelect && reader.bytesRemaining() >= SizeInt*2 {
+	// The inline fetch section (fetch_code, tuple count, rows) is read
+	// whenever any bytes are left; a reply that ends inside it is malformed,
+	// not a result with zero rows.
+	if stmtType == StmtSelect && reader.bytesRemaining() > 0 {
 		reader.parseInt() // fetch_code
 		res.TupleCount = int(reader.parseInt())
 		if res.TupleCount < 0 {

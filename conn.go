@@ -10,7 +10,6 @@ import (
 	"io"
 	"math"
 	"net"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -210,10 +209,12 @@ func (c *conn) send(data []byte) error {
 // changes it.
 var maxResponseLength int64 = math.MaxInt32
 
-// recvChunk is the most recv allocates ahead of the bytes it has received.
-// A reply up to this size is read into one exact buffer, as before; a larger
-// one grows as its bytes arrive, so a DATA_LENGTH that the peer never sends
-// cannot make recv allocate it.
+// recvChunk is the size of the first buffer for a large reply. A reply up to
+// this size is read into one exact buffer, as before. A larger one starts
+// with recvChunk bytes, and the buffer doubles (up to the declared length)
+// only when it is full. So recv never holds more than twice the bytes that
+// have arrived, a DATA_LENGTH that the peer never sends cannot make recv
+// allocate it, and a large reply is copied only O(log n) times.
 const recvChunk = 1 << 20
 
 // recv reads a length-framed response: 4-byte DATA_LENGTH, then CAS_INFO + body.
@@ -243,9 +244,13 @@ func (c *conn) recv() ([]byte, error) {
 	}
 	data := make([]byte, 0, recvChunk)
 	for len(data) < totalLen {
-		n := min(totalLen-len(data), recvChunk)
-		data = slices.Grow(data, n)
-		read, err := io.ReadFull(c.socket, data[len(data):len(data)+n])
+		if len(data) == cap(data) {
+			// cap + min(cap, rest) cannot overflow a 32-bit int.
+			grown := make([]byte, len(data), cap(data)+min(cap(data), totalLen-cap(data)))
+			copy(grown, data)
+			data = grown
+		}
+		read, err := io.ReadFull(c.socket, data[len(data):cap(data)])
 		data = data[:len(data)+read]
 		if err != nil {
 			return nil, err
@@ -329,6 +334,10 @@ func (c *conn) roundTrip(data []byte) ([]byte, error) {
 				written, len(data), writeErr)}}
 	}
 	resp, err := c.recv()
+	if errors.Is(err, errMalformedReply) {
+		c.retireTransport()
+		return nil, fmt.Errorf("%w; execution outcome unknown and unsafe to retry", err)
+	}
 	if err != nil {
 		c.retireTransport()
 		return nil, &OperationalError{CubridError{Code: -1,
@@ -833,14 +842,14 @@ func (c *conn) Ping(ctx context.Context) error {
 		if errors.Is(err, driver.ErrBadConn) {
 			return err
 		}
-		return fmt.Errorf("%w: cubrid ping: %v", driver.ErrBadConn, err)
+		return fmt.Errorf("%w: cubrid ping: %w", driver.ErrBadConn, err)
 	}
 	_, err = ParseGetDbVersion(resp)
 	if errors.Is(err, errMalformedReply) {
 		// The session cannot be used; GET_DB_VERSION changed nothing, so
 		// ErrBadConn is safe here as for a lost reply (see above).
 		c.retireTransport()
-		return fmt.Errorf("%w: cubrid ping: %v", driver.ErrBadConn, err)
+		return fmt.Errorf("%w: cubrid ping: %w", driver.ErrBadConn, err)
 	}
 	return err
 }
