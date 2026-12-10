@@ -332,6 +332,13 @@ tx.Exec("INSERT INTO t (val) VALUES (?)", 1)
 tx.Commit()
 ```
 
+When a transaction ends, the connection returns to the autocommit mode its
+DSN configured. With `?autocommit=false`, statements outside a `*sql.Tx`
+therefore stay in an open transaction (holding their locks) until something
+commits or rolls back on that connection. Before this was fixed
+([#107](https://github.com/cubrid-lab/cubrid-go/issues/107)), such a
+connection switched to autocommit after its first transaction.
+
 ---
 
 ## GORM Issues

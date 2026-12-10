@@ -35,7 +35,10 @@ type conn struct {
 	casInfo    [SizeCASInfo]byte
 	protoVer   int
 	autoCommit bool
-	closed     bool
+	// defaultAutoCommit is the autocommit mode configured by the DSN. It is
+	// restored when a transaction ends.
+	defaultAutoCommit bool
+	closed            bool
 	// stringEscapeMode is the negotiated no_backslash_escapes mode for this
 	// physical connection. It starts unknown and is resolved on first
 	// parameterized execution via ensureStringEscapeModeLocked. It is reset to
