@@ -450,9 +450,11 @@ if errors.As(err, &cubErr) && cubErr.Indicator == -2 && cubErr.Code == -670 {
 
 A CAS (broker) error code and a database server error code can have the same
 number, so check `Indicator` before you compare `Code` with a database server
-error code. Errors that the driver produces itself have `Indicator` 0 and
-code `-1`, except the `broker rejected connection` error, which carries the
-broker's code.
+error code. `*CubridError` values that the driver produces itself have
+`Indicator` 0 and code `-1`, except the `broker rejected connection` error,
+which carries the broker's code. Some driver errors are not `*CubridError`
+values at all, for example `driver.ErrBadConn`, DSN parsing errors and
+network errors while connecting.
 
 ### IntegrityError
 
@@ -534,7 +536,9 @@ The server reports some constraint problems as a semantic error (-494)
 instead: for example `UPDATE t SET not_null_col = NULL` (literal or bound
 NULL) is a `ProgrammingError`, not an `IntegrityError`. Dropping a primary key
 that a foreign key references (-923) or truncating its table (-1284) is a
-`CubridError`.
+`CubridError`: the server refuses a schema change or a `TRUNCATE` because of
+the foreign key definition, and no row was checked against a constraint, so
+these are not reported as integrity errors.
 
 The type used to depend on the message: the driver
 looked for the words `unique`, `duplicate`, `foreign key` and `constraint

@@ -225,7 +225,7 @@ func newMalformedReplyError() error {
 // mirroring pycubrid's PacketReader class.
 //
 // Every read is checked against the bytes remaining in the reply. The first
-// read that does not fit records err (wrapping errMalformedReply) and every
+// read that does not fit records err (matching errMalformedReply) and every
 // later read returns a zero value, so parsers check err once before they use
 // what they read, instead of after each field. Nothing is allocated for a
 // length or count before it has been checked.

@@ -1,6 +1,7 @@
 package cubrid
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -213,5 +214,33 @@ func TestIntegrationErrorClassification(t *testing.T) {
 	var n int
 	if err := db.QueryRow("SELECT COUNT(*) FROM " + tbl).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("rows in %s = %d, %v; want 1", tbl, n, err)
+	}
+
+	// A CAS error: END_TRAN with a transaction type the CAS does not know
+	// (CAS_ER_TRAN_TYPE, which the CAS sends as -1005 to this protocol
+	// version). It comes with the CAS indicator and is not classified.
+	sc, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatalf("db.Conn: %v", err)
+	}
+	defer sc.Close()
+	err = sc.Raw(func(dc interface{}) error {
+		c := dc.(*conn)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		resp, err := c.sendAndRecv(WriteEndTran(99, c.casInfo))
+		if err != nil {
+			return err
+		}
+		return ParseSimpleResponse(resp)
+	})
+	var ce *CubridError
+	if !errors.As(err, &ce) || ce.Indicator != -1 || ce.Code != -1005 {
+		t.Fatalf("END_TRAN with an unknown type: %T %v (%+v), want a CAS error -1005 with indicator -1", err, err, ce)
+	}
+	var ie *IntegrityError
+	var pe *ProgrammingError
+	if errors.As(err, &ie) || errors.As(err, &pe) {
+		t.Fatalf("CAS error classified as %T", err)
 	}
 }
