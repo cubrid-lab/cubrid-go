@@ -179,12 +179,13 @@ Never move or delete a pushed tag: the Go checksum database records it.
 ### 5. Verify the published module
 
 `GOPROXY=https://proxy.golang.org go list -m github.com/cubrid-lab/cubrid-go@vX.Y.Z`
-must resolve. For the first tag under `github.com/cubrid-lab/cubrid-go`, run
-the full proxy and consumer preflight in
-[#83](https://github.com/cubrid-lab/cubrid-go/issues/83): a fresh external
-module must `go get` the tag and build with the new import path and the
-`dialector` package, and requesting the tag through the old path must fail
-with "module declares its path as".
+must resolve. A fresh external module that imports only the driver must
+`go get` the tag and build, and its `go mod graph` must list no module other
+than the driver. (For v0.3.0, the first tag under
+`github.com/cubrid-lab/cubrid-go`, the full preflight is recorded in
+[#83](https://github.com/cubrid-lab/cubrid-go/issues/83).) Then release the
+dialector module if needed, as described in
+[The GORM dialector module](#the-gorm-dialector-module).
 
 ### 6. Mark the Release PR as tagged
 
@@ -204,6 +205,40 @@ gh pr edit <release-pr> --remove-label "autorelease: pending" --add-label "autor
 ```
 
 Both labels are defined in [`.github/labels.yml`](../.github/labels.yml).
+
+## The GORM dialector module
+
+`dialector/` is the separate Go module
+`github.com/cubrid-lab/cubrid-go/dialector`
+([#112](https://github.com/cubrid-lab/cubrid-go/issues/112)). Its versions are
+tags of the form `dialector/vX.Y.Z` on this repository. Release Please does not
+propose or track them: `release-please-config.json` has only the root package,
+commits under `dialector/` appear in the root CHANGELOG, and the tag guard in
+`release-please.yml` checks only `vX.Y.Z`. Tag the dialector by hand, after the
+driver:
+
+1. Tag and verify the driver release `vX.Y.Z` (steps 4 and 5 above).
+2. In a PR, set `dialector/go.mod`'s `require github.com/cubrid-lab/cubrid-go`
+   to that tag and run `cd dialector && go mod tidy`. The dialector must never
+   be tagged while it requires v0.3.0 or earlier: those driver releases still
+   contain the `dialector` package, and a consumer would get
+   `ambiguous import: found package github.com/cubrid-lab/cubrid-go/dialector in multiple modules`.
+   Keep the `replace github.com/cubrid-lab/cubrid-go => ../` line; consumers
+   ignore it.
+3. After that PR is merged, tag its merge commit:
+
+   ```sh
+   git tag -a dialector/vA.B.C -m "cubrid-go dialector vA.B.C"
+   git push origin dialector/vA.B.C
+   ```
+
+   The dialector's version follows SemVer for its own API and is independent
+   of the driver's. Never move or delete a pushed tag.
+4. Verify:
+   `GOPROXY=https://proxy.golang.org go list -m github.com/cubrid-lab/cubrid-go/dialector@vA.B.C`
+   must resolve. In a fresh module, `go get github.com/cubrid-lab/cubrid-go/dialector@vA.B.C`
+   must select a driver release without the package, and a program that
+   imports the dialector must build.
 
 ## Repository settings
 

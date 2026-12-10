@@ -13,9 +13,10 @@ test-cov:
 integration:
 	go test -v -run Integration ./...
 
-# Run go vet
+# Run go vet (the GORM dialector is a separate module)
 vet:
 	go vet ./...
+	cd dialector && go vet ./...
 
 # Run golangci-lint (if installed)
 lint: vet

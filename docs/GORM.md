@@ -5,6 +5,7 @@ Complete guide for using CUBRID with [GORM](https://gorm.io), Go's most popular 
 ## Table of Contents
 
 - [Installation](#installation)
+  - [Upgrading from v0.3.0 or earlier](#upgrading-from-v030-or-earlier)
 - [Quick Start](#quick-start)
 - [Connection](#connection)
   - [From DSN String](#from-dsn-string)
@@ -35,10 +36,32 @@ Complete guide for using CUBRID with [GORM](https://gorm.io), Go's most popular 
 
 ## Installation
 
+The dialector is the Go module `github.com/cubrid-lab/cubrid-go/dialector`, separate from the driver module `github.com/cubrid-lab/cubrid-go`. It requires the driver and GORM, so one command adds all three:
+
 ```bash
-go get github.com/cubrid-lab/cubrid-go
-go get gorm.io/gorm
+go get github.com/cubrid-lab/cubrid-go/dialector
 ```
+
+The dialector package registers the `cubrid` driver with `database/sql`, so a GORM program does not need a blank import of `github.com/cubrid-lab/cubrid-go`.
+
+### Upgrading from v0.3.0 or earlier
+
+In cubrid-go v0.3.0 and earlier, the `dialector` package was part of the driver module, and the driver module required `gorm.io/gorm`. In later releases, the driver module depends only on the standard library and the dialector has its own module. The import path and the dialector API are unchanged; only `go.mod` changes.
+
+After you upgrade the driver, `go build` reports:
+
+```
+no required module provides package github.com/cubrid-lab/cubrid-go/dialector; to add it:
+	go get github.com/cubrid-lab/cubrid-go/dialector
+```
+
+Run that command, or `go mod tidy`. The dialector module requires a driver release that no longer contains the package, so `go get` also raises the driver to that release if needed.
+
+If you see `ambiguous import: found package github.com/cubrid-lab/cubrid-go/dialector in multiple modules`, your build has both the dialector module and a driver release of v0.3.0 or earlier. Run `go get github.com/cubrid-lab/cubrid-go@latest github.com/cubrid-lab/cubrid-go/dialector@latest`.
+
+Programs that use only `database/sql` need no change; after upgrading, GORM is no longer in their module graph.
+
+The separate [gorm-cubrid](https://github.com/cubrid-lab/gorm-cubrid) project is a different dialector with its own type mapping and migrator. It is not a drop-in replacement for this package.
 
 ---
 
