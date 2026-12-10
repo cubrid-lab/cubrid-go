@@ -3,7 +3,7 @@ module github.com/cubrid-lab/cubrid-go/dialector
 go 1.21
 
 require (
-	github.com/cubrid-lab/cubrid-go v0.3.0
+	github.com/cubrid-lab/cubrid-go v0.3.1-0.20261210115717-cee771f47b31
 	gorm.io/gorm v1.31.2
 )
 
