@@ -28,7 +28,7 @@
 | **Connection Pool** | Go standard (`database/sql`) | Manual management |
 | **Deployment** | Single binary | Shared library dependency |
 
-cubrid-go speaks the CUBRID CAS protocol directly over TCP. No shared libraries, no CGO, no external libraries (the root module currently also requires `gorm.io/gorm` for the bundled dialector; separation is tracked in [#112](https://github.com/cubrid-lab/cubrid-go/issues/112)) — just `go get` and start coding.
+cubrid-go speaks the CUBRID CAS protocol directly over TCP. No shared libraries, no CGO, no external libraries in the driver module (GORM is only required by the separate `dialector` module, [#112](https://github.com/cubrid-lab/cubrid-go/issues/112)) — just `go get` and start coding.
 
 ## Installation
 
@@ -241,7 +241,7 @@ Measure under production-like load and adjust from there. If requests begin queu
 
 | Feature | Status | Notes |
 |:--------|:-------|:------|
-| Pure TCP (no shared library) | ✅ | No CGO; the bundled GORM dialector still pulls in `gorm.io/gorm` (#112) |
+| Pure TCP (no shared library) | ✅ | No CGO; the driver module requires only the standard library |
 | `database/sql` driver | ✅ | Full interface |
 | Parameterized queries (`?`) | ✅ | Client-side interpolation |
 | Transactions (`Begin/Commit/Rollback`) | ✅ | |
@@ -442,7 +442,6 @@ Use the [development setup guide](docs/DEVELOPMENT_SETUP.md) for the actual lang
 | Package | Description |
 |:--------|:------------|
 | [cubrid-go](https://github.com/cubrid-lab/cubrid-go) | database/sql driver; GORM dialector in the `dialector` module |
-| [gorm-cubrid](https://github.com/cubrid-lab/gorm-cubrid) | GORM dialect for CUBRID |
 
 ## Roadmap
 

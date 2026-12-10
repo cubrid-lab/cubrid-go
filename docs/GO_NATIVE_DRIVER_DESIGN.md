@@ -2,7 +2,9 @@
 
 **Status:** Design proposal (2026-11-07). Not a claim that all features work or are covered by live tests. Parent issue: [#60](https://github.com/cubrid-lab/cubrid-go/issues/60).
 
-**Current direction (2026-12):** incremental stabilization of the existing 0.x code, not a rewrite and not a new shared driver layer. There is no 1.0 target or API freeze. Work is ordered by dependency in [`ROADMAP.md`](../ROADMAP.md) ([#141](https://github.com/cubrid-lab/cubrid-go/issues/141)): verified correctness fixes and binding evidence ([#110](https://github.com/cubrid-lab/cubrid-go/issues/110), [#142](https://github.com/cubrid-lab/cubrid-go/issues/142)) come before broad API refactoring, and [#112](https://github.com/cubrid-lab/cubrid-go/issues/112) owns dependency separation. The standard-library-only core is a goal, not the current state.
+**GORM ownership (2026-12-10):** the `gorm-cubrid` ownership proposal in this document is superseded. GORM support stays in this repository as the separate module `github.com/cubrid-lab/cubrid-go/dialector` ([GORM.md](GORM.md)); the parts below that name `gorm-cubrid` are kept as the original proposal.
+
+**Current direction (2026-12):** incremental stabilization of the existing 0.x code, not a rewrite and not a new shared driver layer. There is no 1.0 target or API freeze. Work is ordered by dependency in [`ROADMAP.md`](../ROADMAP.md) ([#141](https://github.com/cubrid-lab/cubrid-go/issues/141)): verified correctness fixes and binding evidence ([#110](https://github.com/cubrid-lab/cubrid-go/issues/110), [#142](https://github.com/cubrid-lab/cubrid-go/issues/142)) come before broad API refactoring, and [#112](https://github.com/cubrid-lab/cubrid-go/issues/112) owns dependency separation. The root module now requires only the standard library; CI enforces it.
 
 ## Foundation: CUBRID semantics, Go interfaces
 
@@ -11,7 +13,7 @@
 Only CUBRID's documented and live-verified SQL and CAS semantics determine driver behavior. It is reasonable to study other CUBRID connectors for protocol research and differential evidence; use Go standard-library interfaces and errors as the public API design authority.
 
 ```text
-Go application / GORM             <--- GORM belongs in gorm-cubrid
+Go application / GORM             <--- GORM: dialector module (proposal: gorm-cubrid)
         |
 database/sql: DB + pool, Rows, Tx, Context
         |
@@ -28,9 +30,9 @@ Broker / CAS / CUBRID
 | --- | --- | --- |
 | `database/sql` | Pool sizing, reuse, `sql.DB`, `sql.Tx` management | CAS socket protocol, server-side handle validity |
 | `cubrid-go` driver | Handshake, request framing, parameter/value mapping, physical session, query handles, error classification | GORM model semantics or migrations |
-| `gorm-cubrid` | GORM Dialector, CUBRID SQL clauses, GORM type mapping, schema migrations | Reimplementing CAS I/O or a second pool |
+| `cubrid-go/dialector` module (originally proposed: `gorm-cubrid`) | GORM Dialector, CUBRID SQL clauses, GORM type mapping, schema migrations | Reimplementing CAS I/O or a second pool |
 
-The existing `cubrid-go/dialector` package creates an ownership overlap with `gorm-cubrid`. **Decision for review:** make `gorm-cubrid` canonical for future GORM work, then evaluate users, compatibility and a documented deprecation/transition before any removal. Do not break existing imports during the design phase.
+The original proposal made `gorm-cubrid` canonical for future GORM work. That is superseded: the `cubrid-go/dialector` package became its own module in this repository, the import path and API are unchanged, and `gorm-cubrid` is not the owner.
 
 ## Go-specific public contract
 
@@ -65,12 +67,12 @@ Explicitly specify how `CHECK_CAS`, broker redirect, session reset, autocommit, 
 - Real CUBRID tests with exact versions and observed pass counts, including broker/CAS restart, stale handles, transactions and ambiguous failures. Compare semantically important outcomes with JDBC as an independent reference where justified.
 - API documentation and real examples using Go idioms (`context.WithTimeout`, `db.QueryContext`, `defer rows.Close()`, `rows.Err()`).
 - No 1.0 release is targeted and no API freeze is planned; releases stay on 0.x. Stability requires evidence. For Go modules, a future breaking v2+ needs a matching `/v2` module/import path. See existing [compatibility issue #57](https://github.com/cubrid-lab/cubrid-go/issues/57).
-- The Go driver and `gorm-cubrid` may coordinate **compatible major generations** once both are stable, but minor/patch versions remain independent; version strings do not replace the tested dependency matrix.
+- The Go driver and the dialector module are versioned independently (`vX.Y.Z` and `dialector/vX.Y.Z` tags); version strings do not replace the tested dependency matrix.
 
 ## Follow-up work
 
 - Existing correctness work: [reconnect #20](https://github.com/cubrid-lab/cubrid-go/issues/20), [cancel #39](https://github.com/cubrid-lab/cubrid-go/issues/39), [ErrBadConn #41](https://github.com/cubrid-lab/cubrid-go/issues/41), [stale handles #43](https://github.com/cubrid-lab/cubrid-go/issues/43).
 - Establish a CUBRID driver state diagram and a feature/support matrix from the **current** implementation, then file small independent implementation issues only when the gap is verified.
-- Related ORM design: [gorm-cubrid](https://github.com/cubrid-lab/gorm-cubrid).
+- GORM: [GORM.md](GORM.md) and [RELEASE_PROCESS.md](RELEASE_PROCESS.md#the-gorm-dialector-module).
 
 **Not changed by this proposal:** current driver, runtime contract, GORM imports, module path, dependencies, CI requirements or releases.
