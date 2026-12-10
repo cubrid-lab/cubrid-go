@@ -171,6 +171,12 @@ func TestParseDSN_InvalidDSNDoesNotLeakPassword(t *testing.T) {
 			wantErrPrefix: "cubrid: invalid DSN",
 		},
 		{
+			name:          "password starting with 0 moved into port 0",
+			dsn:           "cubrid://dba:0/s3cr3t@localhost:33000/testdb",
+			secret:        "s3cr3t",
+			wantErrPrefix: "cubrid: invalid port",
+		},
+		{
 			name:          "digit-only password moved into a port above 65535",
 			dsn:           "cubrid://dba:98765/s3cr3t@localhost:33000/testdb",
 			secret:        "98765",
