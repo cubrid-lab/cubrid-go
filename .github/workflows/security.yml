@@ -42,6 +42,11 @@ jobs:
         run: govulncheck ./...
         continue-on-error: true
 
+      - name: Run govulncheck on the GORM dialector module (source, informational)
+        working-directory: dialector
+        run: govulncheck ./...
+        continue-on-error: true
+
   gosec:
     runs-on: ubuntu-latest
     steps:
