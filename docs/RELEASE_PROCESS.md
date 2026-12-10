@@ -180,8 +180,8 @@ Never move or delete a pushed tag: the Go checksum database records it.
 
 `GOPROXY=https://proxy.golang.org go list -m github.com/cubrid-lab/cubrid-go@vX.Y.Z`
 must resolve. A fresh external module that imports only the driver must
-`go get` the tag and build, and its `go mod graph` must list no module other
-than the driver. (For v0.3.0, the first tag under
+`go get` the tag and build, and its `go list -m all` must list only the
+consumer module and `github.com/cubrid-lab/cubrid-go vX.Y.Z`. (For v0.3.0, the first tag under
 `github.com/cubrid-lab/cubrid-go`, the full preflight is recorded in
 [#83](https://github.com/cubrid-lab/cubrid-go/issues/83).) Then release the
 dialector module if needed, as described in
@@ -224,11 +224,14 @@ driver:
    contain the `dialector` package, and a consumer would get
    `ambiguous import: found package github.com/cubrid-lab/cubrid-go/dialector in multiple modules`.
    Keep the `replace github.com/cubrid-lab/cubrid-go => ../` line; consumers
-   ignore it.
+   ignore it. CI fails if the requirement is v0.3.0 or earlier, but it cannot
+   tell a pseudo-version from a release: check that it names the tag.
 3. After that PR is merged, tag its merge commit:
 
    ```sh
-   git tag -a dialector/vA.B.C -m "cubrid-go dialector vA.B.C"
+   git fetch origin
+   git show <dialector-pr-merge-commit>:dialector/go.mod   # must require vX.Y.Z
+   git tag -a dialector/vA.B.C <dialector-pr-merge-commit> -m "cubrid-go dialector vA.B.C"
    git push origin dialector/vA.B.C
    ```
 

@@ -3,6 +3,7 @@
 # Run unit tests (short mode, no integration)
 test:
 	go test -v -short ./...
+	cd dialector && go test -short ./...
 
 # Run tests with coverage
 test-cov:

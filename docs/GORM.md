@@ -44,6 +44,8 @@ go get github.com/cubrid-lab/cubrid-go/dialector
 
 The dialector package registers the `cubrid` driver with `database/sql`, so a GORM program does not need a blank import of `github.com/cubrid-lab/cubrid-go`.
 
+The separate module applies from the first release after v0.3.0. Until a `dialector/vX.Y.Z` tag exists, `go get github.com/cubrid-lab/cubrid-go/dialector` resolves to a pseudo-version of `main`. To stay on released code, keep `github.com/cubrid-lab/cubrid-go v0.3.0`, which still contains the package.
+
 ### Upgrading from v0.3.0 or earlier
 
 In cubrid-go v0.3.0 and earlier, the `dialector` package was part of the driver module, and the driver module required `gorm.io/gorm`. In later releases, the driver module depends only on the standard library and the dialector has its own module. The import path and the dialector API are unchanged; only `go.mod` changes.
@@ -57,11 +59,9 @@ no required module provides package github.com/cubrid-lab/cubrid-go/dialector; t
 
 Run that command, or `go mod tidy`. The dialector module requires a driver release that no longer contains the package, so `go get` also raises the driver to that release if needed.
 
-If you see `ambiguous import: found package github.com/cubrid-lab/cubrid-go/dialector in multiple modules`, your build has both the dialector module and a driver release of v0.3.0 or earlier. Run `go get github.com/cubrid-lab/cubrid-go@latest github.com/cubrid-lab/cubrid-go/dialector@latest`.
+If you see `ambiguous import: found package github.com/cubrid-lab/cubrid-go/dialector in multiple modules`, your build has the dialector module at a version that requires driver v0.3.0 or earlier, which still contains the package. Run `go get github.com/cubrid-lab/cubrid-go/dialector@latest`; it raises the driver to the release the dialector requires.
 
 Programs that use only `database/sql` need no change; after upgrading, GORM is no longer in their module graph.
-
-The separate [gorm-cubrid](https://github.com/cubrid-lab/gorm-cubrid) project is a different dialector with its own type mapping and migrator. It is not a drop-in replacement for this package.
 
 ---
 
