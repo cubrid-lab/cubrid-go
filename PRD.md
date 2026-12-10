@@ -190,14 +190,9 @@ All tests validated against CUBRID 11.2 via Docker.
 | Batch insert | Optimized multi-row insert | Low |
 | Named parameters | Support `@name` parameter style | Low |
 
-### v1.0.0 — Stable Release
+### Direction after v0.3.0
 
-| Item | Description | Priority |
-|---|---|---|
-| API freeze | Stabilize public API | High |
-| Performance benchmarks | Benchmark vs ODBC wrapper | Medium |
-| GORM v2 full compatibility | Test all GORM features | Medium |
-| pkg.go.dev documentation | Complete Go doc comments | Low |
+There is no v1.0.0 target, API freeze or performance-parity commitment. Work continues as incremental 0.x releases, ordered by dependency in [`ROADMAP.md`](ROADMAP.md) and tracked in [#141](https://github.com/cubrid-lab/cubrid-go/issues/141). GORM support is intended to be owned by [`gorm-cubrid`](https://github.com/cubrid-lab/gorm-cubrid); separating it from this module is tracked in [#112](https://github.com/cubrid-lab/cubrid-go/issues/112). The earlier plan's Go doc-comment and ODBC-benchmark items have no open issue and are not commitments.
 
 ---
 
