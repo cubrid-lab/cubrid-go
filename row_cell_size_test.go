@@ -57,7 +57,7 @@ func TestRowCellSizeMismatchIsMalformed(t *testing.T) {
 			cell(append(append([]byte{TypeInt}, intBytes(3)...),
 				append(append(cell(intBytes(1)), cell(intBytes(2))...), cell(intBytes(3))...)...)),
 			cell(intBytes(42)))},
-		{"INT column with a 2-byte cell", rowBytes(cell([]byte{0, 1}), cell(intBytes(42)), intBytes(0))},
+		{"INT column with a 2-byte cell", rowBytes(cell([]byte{0, 1}), cell(intBytes(42)))},
 		{"INT column with an empty cell", rowBytes(cell(nil), cell(intBytes(42)))},
 		{"size -2", rowBytes(cellSize(-2, nil), cell(intBytes(42)))},
 	} {
@@ -68,6 +68,55 @@ func TestRowCellSizeMismatchIsMalformed(t *testing.T) {
 				t.Fatalf("parseRowData = %#v, err %v; want an error wrapping errMalformedReply", rows, reader.err)
 			}
 		})
+	}
+}
+
+// TestRowCellTypeByte covers cells that carry their own type byte (a CALL
+// result, or a column whose type is NULL). Their size includes the type byte.
+func TestRowCellTypeByte(t *testing.T) {
+	cols := []ColumnMetaData{{ColumnType: TypeNull, Name: "v"}, {ColumnType: TypeInt, Name: "x"}}
+	parse := func(c []byte) ([]interface{}, error) {
+		reader := newPacketReader(rowBytes(c, cell(intBytes(42))))
+		rows := parseRowData(reader, 1, cols, StmtSelect)
+		if reader.err != nil {
+			return nil, reader.err
+		}
+		return rows[0], nil
+	}
+	for _, tc := range []struct {
+		name string
+		cell []byte
+		want interface{}
+	}{
+		{"size -1 is NULL", cellSize(-1, nil), nil},
+		{"size 0 is NULL", cell(nil), nil},
+		{"only the type byte is NULL", cell([]byte{TypeInt}), nil},
+		{"type byte and INT", cell(append([]byte{TypeInt}, intBytes(7)...)), int64(7)},
+	} {
+		row, err := parse(tc.cell)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if row[0] != tc.want || row[1] != int64(42) {
+			t.Fatalf("%s: row = %#v, want %#v, 42", tc.name, row, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		cell []byte
+	}{
+		{"size -2", cellSize(-2, nil)},
+		{"type byte and a 2-byte INT", cell([]byte{TypeInt, 0, 7})},
+	} {
+		if _, err := parse(tc.cell); !errors.Is(err, errMalformedReply) {
+			t.Fatalf("%s: err = %v, want an error wrapping errMalformedReply", tc.name, err)
+		}
+	}
+	// A CALL result uses the same layout for every column type.
+	reader := newPacketReader(rowBytes(cell(append([]byte{TypeInt}, intBytes(7)...))))
+	rows := parseRowData(reader, 1, []ColumnMetaData{{ColumnType: TypeString, Name: "out"}}, StmtCallSP)
+	if reader.err != nil || rows[0][0] != int64(7) {
+		t.Fatalf("CALL cell = %#v, %v; want 7", rows, reader.err)
 	}
 }
 
