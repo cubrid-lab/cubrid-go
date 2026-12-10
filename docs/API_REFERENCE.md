@@ -94,10 +94,35 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s]
 
 | Condition | Error |
 |:----------|:------|
-| Invalid URL syntax | `cubrid: invalid DSN "...": <parse error>` |
+| Invalid URL syntax | `cubrid: invalid DSN: cannot parse as a URL` |
+| `@` after the host (in the database name, options or fragment) | `cubrid: invalid DSN: "@" after the host; percent-encode special characters in the password` |
 | Wrong scheme (not `cubrid://`) | `cubrid: DSN scheme must be 'cubrid', got "..."` |
-| Invalid port number | `cubrid: invalid port "...": <parse error>` |
+| Port number does not fit in an `int` | `cubrid: invalid port: value out of range` |
+| Invalid `autocommit` value | `cubrid: invalid autocommit: invalid syntax` |
+| Invalid `timeout` value | `cubrid: invalid timeout: not a duration such as 30s` |
 | Missing database name | `cubrid: database name is required in DSN` |
+
+These errors do not include the password. Only the wrong-scheme error quotes
+part of the DSN: the scheme, lowercased. When `cubrid://` is missing, that is
+the text before the first `:`, usually the user name (`dba:secret@...` gives
+`got "dba"`), never the password.
+
+Percent-encode special characters in the user name and password (for example
+`/` as `%2F`, `?` as `%3F`, `#` as `%23`, `%` as `%25`, space as `%20`).
+Unescaped, `/`, `?` or `#` end the user information early: the user name and
+the start of the password become the host and port, and the rest moves into
+the database name, the options or the ignored URL fragment. Such a DSN is
+rejected as an invalid URL, with the `"@" after the host` error, or, when
+the start of the password is too many digits for a port, with the port error. For the
+same reason, a database name cannot contain `@`, even percent-encoded as
+`%40`, and an option value cannot contain an unescaped `@`.
+
+Error chains: the invalid URL error does not wrap the `*url.Error` from
+`net/url`, because that error and its reason can repeat parts of the DSN;
+`errors.As` with a `*url.Error` target returns false. The port and
+`autocommit` errors wrap `strconv.ErrRange` and `strconv.ErrSyntax` but no
+longer a `*strconv.NumError`, which quotes the value. The `timeout` error
+wraps no error.
 
 ---
 
