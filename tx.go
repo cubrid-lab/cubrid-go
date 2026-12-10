@@ -1,9 +1,23 @@
 package cubrid
 
+import "time"
+
 // restoreIsolationLocked sets the session isolation level back to level
-// after a transaction. The caller holds c.mu.
+// after a transaction. Commit and Rollback have no context, and the
+// transaction has already ended, so the exchange is bounded by the DSN
+// timeout (when set) rather than left to wait forever for a CAS that does not
+// answer; an expired deadline retires the connection in roundTrip. The caller
+// holds c.mu.
 func (c *conn) restoreIsolationLocked(level int32) error {
-	resp, err := c.sendAndRecv(writeSetDbParameter(dbParamIsolationLevel, level, c.casInfo))
+	if err := c.checkReconnect(); err != nil {
+		return err
+	}
+	// Armed after checkReconnect, which may have replaced the socket.
+	if c.timeout > 0 {
+		_ = c.setSocketDeadline(time.Now().Add(c.timeout))
+		defer func() { _ = c.setSocketDeadline(time.Time{}) }()
+	}
+	resp, err := c.roundTrip(writeSetDbParameter(dbParamIsolationLevel, level, c.casInfo))
 	if err != nil {
 		return err
 	}

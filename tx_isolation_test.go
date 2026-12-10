@@ -87,6 +87,13 @@ func isolationConn(t *testing.T, level int32, setReply func(level int32) []byte,
 						reply = rep
 					}
 				}
+				if reply != nil && len(reply) == 0 {
+					// setReply asked for no reply: wait, without
+					// replying, until the client closes the pipe.
+					seen = append(seen, r)
+					_, _ = server.Read(make([]byte, 1))
+					return
+				}
 			case FuncEndTran:
 				if endReply != nil {
 					reply = endReply
@@ -225,6 +232,38 @@ func TestCommitSucceedsWhenRestoringIsolationFails(t *testing.T) {
 				t.Fatalf("%s rollback=%v: autoCommit=%v txIsolation=%d", tc.name, rollback, c.autoCommit, c.txIsolation)
 			}
 		}
+	}
+}
+
+// TestRestoreIsolationIsBounded: Commit has no context, so a CAS that never
+// answers the restore SET must not block it forever. The DSN timeout bounds
+// the exchange; Commit still returns END_TRAN's result and the connection is
+// retired.
+func TestRestoreIsolationIsBounded(t *testing.T) {
+	c, stop := isolationConn(t, cubridIsolationReadCommitted, func(level int32) []byte {
+		if level == cubridIsolationReadCommitted {
+			return []byte{} // never answer the restore
+		}
+		return nil
+	}, nil, 0, 0)
+	t.Cleanup(func() { stop() })
+	c.timeout = 100 * time.Millisecond
+	dt, err := c.BeginTx(context.Background(), driver.TxOptions{Isolation: driver.IsolationLevel(sql.LevelRepeatableRead)})
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- dt.Commit() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Commit = %v, want nil: END_TRAN succeeded", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("Commit still blocked on the restore after 5s")
+	}
+	if c.IsValid() {
+		t.Fatalf("connection still valid after the restore timed out")
 	}
 }
 
@@ -402,6 +441,9 @@ func TestBeginTxIsolationIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BeginTx(%v): %v", level, err)
 		}
+		// Ends the transaction if an assertion fails before Commit, so
+		// closing the pinned connection does not wait for it.
+		defer func() { _ = tx.Rollback() }()
 		var before, after int
 		if err := tx.QueryRow("SELECT v FROM " + tbl + " WHERE id = 1").Scan(&before); err != nil {
 			t.Fatalf("first read: %v", err)
