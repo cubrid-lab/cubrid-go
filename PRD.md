@@ -192,7 +192,7 @@ All tests validated against CUBRID 11.2 via Docker.
 
 ### Direction after v0.3.0
 
-There is no v1.0.0 target, API freeze or performance-parity commitment. Work continues as incremental 0.x releases, ordered by dependency in [`ROADMAP.md`](ROADMAP.md) and tracked in [#141](https://github.com/cubrid-lab/cubrid-go/issues/141). Items from the earlier plan that remain wanted (GORM compatibility, Go doc comments) are owned by their own issues, for example [#112](https://github.com/cubrid-lab/cubrid-go/issues/112).
+There is no v1.0.0 target, API freeze or performance-parity commitment. Work continues as incremental 0.x releases, ordered by dependency in [`ROADMAP.md`](ROADMAP.md) and tracked in [#141](https://github.com/cubrid-lab/cubrid-go/issues/141). GORM support is owned by [`gorm-cubrid`](https://github.com/cubrid-lab/gorm-cubrid); separating it from this module is tracked in [#112](https://github.com/cubrid-lab/cubrid-go/issues/112). The earlier plan's Go doc-comment and ODBC-benchmark items have no open issue and are not commitments.
 
 ---
 
