@@ -420,30 +420,49 @@ When reading result rows, the driver returns these Go types:
 
 ## Error Types
 
-cubrid-go classifies errors into three categories based on the error message content from the server:
+An error that the server reports is a `*CubridError`, or one of three
+subtypes that embed it. The driver picks the subtype from the reply's error
+indicator and the error code, never from the message text, which the server
+can localize.
 
 ### CubridError (Base)
 
-The base error type. All CUBRID errors embed this struct.
+The base error type. All CUBRID errors embed this struct, and `errors.As` with
+a `*CubridError` target finds it in every subtype as well:
 
 ```go
 type CubridError struct {
-    Code    int    // CUBRID error code
-    Message string // Error message from the server
+    Code      int    // CUBRID error code
+    Message   string // Error message from the server
+    Indicator int    // -1: the CAS reported the error; -2: the database server did; 0: the driver did
 }
 ```
 
 **Format**: `cubrid: [<code>] <message>`
 
+```go
+_, err := db.Exec("INSERT INTO t (id) VALUES (?)", 1)
+var cubErr *cubrid.CubridError
+if errors.As(err, &cubErr) && cubErr.Indicator == -2 && cubErr.Code == -670 {
+    // unique or primary key violation
+}
+```
+
+A CAS (broker) error code and a database server error code can have the same
+number, so check `Indicator` before you compare `Code` with a database server
+error code. `*CubridError` values that the driver produces itself have
+`Indicator` 0 and code `-1`, except the `broker rejected connection` error,
+which carries the broker's code. Some driver errors are not `*CubridError`
+values at all, for example `driver.ErrBadConn`, DSN parsing errors and
+network errors while connecting.
+
 ### IntegrityError
 
-Raised for constraint violations — unique key, foreign key, etc.
+Raised for constraint violations: unique key, foreign key and NOT NULL.
 
 ```go
 type IntegrityError struct{ CubridError }
 ```
-
-**Triggered by messages containing**: `unique`, `duplicate`, `foreign key`, `constraint violation`
 
 ```go
 _, err := db.Exec("INSERT INTO t (unique_col) VALUES (?)", duplicateValue)
@@ -457,13 +476,13 @@ if err != nil {
 
 ### ProgrammingError
 
-Raised for SQL syntax errors, missing tables, or missing columns.
+Raised for SQL syntax and semantic errors and missing objects (tables,
+columns, indexes, triggers, serials, stored procedures). The driver also
+returns it for a value it cannot send, before the request.
 
 ```go
 type ProgrammingError struct{ CubridError }
 ```
-
-**Triggered by messages containing**: `syntax`, `unknown class`, `does not exist`, `not found`
 
 ```go
 _, err := db.Exec("SELEC * FORM invalid_table")
@@ -495,18 +514,40 @@ if err != nil {
 
 ### Error Classification Logic
 
-The `newError()` function inspects the error message (case-insensitive keyword matching) to determine the specific error type:
+Only an error with the database server indicator (`Indicator == -2`) is
+classified by its code. Codes are the CUBRID engine's (`src/base/error_code.h`):
 
-```
-Message contains "unique", "duplicate", "foreign key", "constraint violation"
-  → IntegrityError
+| Code | CUBRID name | Raised for | Type |
+|:-----|:------------|:-----------|:-----|
+| -670 | `ER_BTREE_UNIQUE_FAILED` | duplicate primary key or unique value (INSERT, UPDATE, INSERT ... SELECT, adding a UNIQUE constraint over duplicates) | `IntegrityError` |
+| -886 | `ER_UNIQUE_VIOLATION_WITHKEY` | unique constraint violation | `IntegrityError` |
+| -922 | `ER_FK_INVALID` | foreign key value without a parent row | `IntegrityError` |
+| -924 | `ER_FK_RESTRICT` | update or delete of a parent row that child rows reference | `IntegrityError` |
+| -631 | `ER_NULL_CONSTRAINT_VIOLATION` | NULL (literal or bound) into a NOT NULL or primary key column | `IntegrityError` |
+| -225 | `ER_OBJ_MISSING_NON_NULL_ASSIGN` | INSERT without a value for a NOT NULL column | `IntegrityError` |
+| -1063 | `ER_SM_ATTR_NOT_NULL` | adding NOT NULL to a column that holds NULLs | `IntegrityError` |
+| -493 | `ER_PT_SYNTAX` | syntax error; unknown table in a query | `ProgrammingError` |
+| -494 | `ER_PT_SEMANTIC` | semantic error found when the statement is compiled: unknown column, object already exists, wrong value count, a constant expression that fails (`1/0`, a literal that does not fit the column) | `ProgrammingError` |
+| -64 | `ER_LC_UNKNOWN_CLASSNAME` | unknown table (for example `RENAME TABLE`) | `ProgrammingError` |
+| -273, -503, -773, -894 | `ER_SM_NO_INDEX`, `ER_TR_TRIGGER_NOT_FOUND`, `ER_QPROC_SERIAL_NOT_FOUND`, `ER_SP_NOT_EXIST` | missing index, trigger, serial, stored procedure | `ProgrammingError` |
+| any other code, and every CAS error | | | `CubridError` |
 
-Message contains "syntax", "unknown class", "does not exist", "not found"
-  → ProgrammingError
+The server reports some constraint problems as a semantic error (-494)
+instead: for example `UPDATE t SET not_null_col = NULL` (literal or bound
+NULL) is a `ProgrammingError`, not an `IntegrityError`. Dropping a primary key
+that a foreign key references (-923) or truncating its table (-1284) is a
+`CubridError`: the server refuses a schema change or a `TRUNCATE` because of
+the foreign key definition, and no row was checked against a constraint, so
+these are not reported as integrity errors.
 
-Everything else
-  → CubridError (base)
-```
+The type used to depend on the message: the driver
+looked for the words `unique`, `duplicate`, `foreign key` and `constraint
+violation` (`IntegrityError`) and `syntax`, `unknown class`, `does not exist`
+and `not found` (`ProgrammingError`). The codes above keep the type the
+statements in the table had; NOT NULL violations (-631, -225, -1063) are now
+`IntegrityError`, semantic errors (-494) are now always `ProgrammingError`,
+-923 is no longer an `IntegrityError`, and an error whose code is not in the
+table is a `CubridError` whatever its message says.
 
 ---
 

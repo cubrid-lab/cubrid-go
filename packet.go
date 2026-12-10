@@ -2,6 +2,7 @@ package cubrid
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -200,17 +201,31 @@ func (w *PacketWriter) addCacheTime() {
 func (w *PacketWriter) toBytes() []byte { return w.buf }
 func (w *PacketWriter) Len() int        { return len(w.buf) }
 
-// errMalformedReply is wrapped by every error that reports a CAS reply whose
-// lengths or counts do not fit the reply (see PacketReader). Such a reply
-// leaves the session in an unknown state, so the conn that received it is
-// retired (see conn.replyErr). errors.As still finds *OperationalError.
-var errMalformedReply error = &OperationalError{CubridError{Code: -1, Message: "malformed CAS reply"}}
+// errMalformedReply is matched (errors.Is) by every error that reports a CAS
+// reply whose lengths or counts do not fit the reply (see PacketReader). Such
+// a reply leaves the session in an unknown state, so the conn that received
+// it is retired (see conn.replyErr).
+var errMalformedReply = errors.New("malformed CAS reply")
+
+// malformedReplyError is the error for one malformed reply. Each is a new
+// value, so a caller that changes the *OperationalError it reaches with
+// errors.As changes no other error. It matches errMalformedReply.
+type malformedReplyError struct{ OperationalError }
+
+func (e *malformedReplyError) Is(target error) bool { return target == errMalformedReply }
+
+// Unwrap returns the embedded *OperationalError, for errors.As.
+func (e *malformedReplyError) Unwrap() error { return &e.OperationalError }
+
+func newMalformedReplyError() error {
+	return &malformedReplyError{OperationalError{CubridError{Code: -1, Message: "malformed CAS reply"}}}
+}
 
 // PacketReader deserializes big-endian binary data,
 // mirroring pycubrid's PacketReader class.
 //
 // Every read is checked against the bytes remaining in the reply. The first
-// read that does not fit records err (wrapping errMalformedReply) and every
+// read that does not fit records err (matching errMalformedReply) and every
 // later read returns a zero value, so parsers check err once before they use
 // what they read, instead of after each field. Nothing is allocated for a
 // length or count before it has been checked.
@@ -227,7 +242,7 @@ func newPacketReader(data []byte) *PacketReader {
 // fail records the first malformed-reply error.
 func (r *PacketReader) fail(format string, args ...interface{}) {
 	if r.err == nil {
-		r.err = fmt.Errorf("%w: %s", errMalformedReply, fmt.Sprintf(format, args...))
+		r.err = fmt.Errorf("%w: %s", newMalformedReplyError(), fmt.Sprintf(format, args...))
 	}
 }
 

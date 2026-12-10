@@ -47,12 +47,13 @@ const (
 )
 
 // raiseError parses an error response body and returns an error value.
-func raiseError(reader *PacketReader, responseLength int) error {
+// indicator is the negative value the reply has in place of the result code.
+func raiseError(reader *PacketReader, indicator int32, responseLength int) error {
 	code, msg := reader.readError(responseLength)
 	if reader.err != nil {
 		return reader.err
 	}
-	return newError(code, msg)
+	return newError(indicator, code, msg)
 }
 
 // parseColumnMetadata parses count column-metadata entries from reader. A
@@ -312,7 +313,7 @@ func ParseOpenDatabase(data []byte) (*OpenDatabaseResult, error) {
 	}
 	if responseCode < 0 {
 		remaining := len(data) - SizeCASInfo - SizeInt
-		return nil, raiseError(reader, remaining)
+		return nil, raiseError(reader, responseCode, remaining)
 	}
 
 	brokerBytes := reader.parseRawBytes(SizeBrokerInfo)
@@ -357,7 +358,7 @@ func ParseSimpleResponse(data []byte) error {
 		return reader.err
 	}
 	if code < 0 {
-		return raiseError(reader, len(data)-SizeCASInfo-SizeInt)
+		return raiseError(reader, code, len(data)-SizeCASInfo-SizeInt)
 	}
 	return nil
 }
@@ -410,7 +411,7 @@ func ParsePrepareAndExecute(data []byte, protoVersion int) (*PrepareAndExecuteRe
 		return nil, reader.err
 	}
 	if responseCode < 0 {
-		return nil, raiseError(reader, len(data)-SizeCASInfo-SizeInt)
+		return nil, raiseError(reader, responseCode, len(data)-SizeCASInfo-SizeInt)
 	}
 
 	res := &PrepareAndExecuteResult{QueryHandle: int(responseCode)}
@@ -482,7 +483,7 @@ func ParseFetch(data []byte, columns []ColumnMetaData, stmtType int) (*FetchResu
 		return nil, reader.err
 	}
 	if responseCode < 0 {
-		return nil, raiseError(reader, len(data)-SizeCASInfo-SizeInt)
+		return nil, raiseError(reader, responseCode, len(data)-SizeCASInfo-SizeInt)
 	}
 	res := &FetchResult{}
 	res.TupleCount = int(reader.parseInt())
@@ -534,7 +535,7 @@ func ParseGetDbVersion(data []byte) (string, error) {
 		return "", reader.err
 	}
 	if code < 0 {
-		return "", raiseError(reader, len(data)-SizeCASInfo-SizeInt)
+		return "", raiseError(reader, code, len(data)-SizeCASInfo-SizeInt)
 	}
 	versionLen := len(data) - SizeCASInfo - SizeInt
 	version := reader.parseNullTermString(versionLen)
@@ -576,7 +577,7 @@ func parseGetDbParameter(data []byte) (int32, error) {
 		return 0, reader.err
 	}
 	if code < 0 {
-		return 0, raiseError(reader, len(data)-SizeCASInfo-SizeInt)
+		return 0, raiseError(reader, code, len(data)-SizeCASInfo-SizeInt)
 	}
 	value := reader.parseInt()
 	if reader.err != nil {
@@ -631,7 +632,7 @@ func ParseGetLastInsertId(data []byte) (string, error) {
 		return "", reader.err
 	}
 	if code < 0 {
-		return "", raiseError(reader, len(data)-SizeCASInfo-SizeInt)
+		return "", raiseError(reader, code, len(data)-SizeCASInfo-SizeInt)
 	}
 	if code > 0 {
 		id := reader.parseNullTermString(int(code))
@@ -679,7 +680,7 @@ func ParsePrepare(data []byte) (*PrepareResult, error) {
 		return nil, reader.err
 	}
 	if responseCode < 0 {
-		return nil, raiseError(reader, len(data)-SizeCASInfo-SizeInt)
+		return nil, raiseError(reader, responseCode, len(data)-SizeCASInfo-SizeInt)
 	}
 
 	res := &PrepareResult{QueryHandle: int(responseCode)}
@@ -766,7 +767,7 @@ func ParseExecute(
 		return nil, reader.err
 	}
 	if responseCode < 0 {
-		return nil, raiseError(reader, len(data)-SizeCASInfo-SizeInt)
+		return nil, raiseError(reader, responseCode, len(data)-SizeCASInfo-SizeInt)
 	}
 
 	res := &ExecuteResult{TotalTupleCount: int(responseCode)}

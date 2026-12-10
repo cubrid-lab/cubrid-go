@@ -331,7 +331,7 @@ import "github.com/cubrid-lab/cubrid-go"
 // Base error
 var cubridErr *cubrid.CubridError
 
-// Constraint violation (unique, foreign key)
+// Constraint violation (unique, foreign key, NOT NULL)
 var integrityErr *cubrid.IntegrityError
 
 // SQL syntax error, missing table/column
@@ -344,7 +344,16 @@ var opErr *cubrid.OperationalError
 if errors.As(err, &integrityErr) {
     fmt.Printf("Constraint violation: code=%d msg=%s\n", integrityErr.Code, integrityErr.Message)
 }
+
+// errors.As with *cubrid.CubridError matches every subtype too
+if errors.As(err, &cubridErr) {
+    fmt.Printf("CUBRID error: code=%d indicator=%d\n", cubridErr.Code, cubridErr.Indicator)
+}
 ```
+
+The type comes from the error code the server reports (with the CAS/database
+server indicator), not from the message text; see
+[Error Types](docs/API_REFERENCE.md#error-types) for the codes.
 
 ## Architecture
 
