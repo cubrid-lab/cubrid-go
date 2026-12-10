@@ -2,6 +2,8 @@
 
 **Status:** Design proposal (2026-11-07). Not a claim that all features work or are covered by live tests. Parent issue: [#60](https://github.com/cubrid-lab/cubrid-go/issues/60).
 
+**Current direction (2026-12):** incremental stabilization of the existing 0.x code, not a rewrite and not a new shared driver layer. There is no 1.0 target or API freeze. Work is ordered by dependency in [`ROADMAP.md`](../ROADMAP.md) ([#141](https://github.com/cubrid-lab/cubrid-go/issues/141)): verified correctness fixes and binding evidence ([#110](https://github.com/cubrid-lab/cubrid-go/issues/110), [#142](https://github.com/cubrid-lab/cubrid-go/issues/142)) come before broad API refactoring, and [#112](https://github.com/cubrid-lab/cubrid-go/issues/112) owns dependency separation. The standard-library-only core is a goal, not the current state.
+
 ## Foundation: CUBRID semantics, Go interfaces
 
 `cubrid-go` is a pure-Go CAS-protocol driver exposed through Go's `database/sql` and `database/sql/driver`. Its API follows Go `database/sql` conventions rather than a foreign database API or MySQL compatibility layer. The driver itself owns physical CAS transport, while ORM generation remains outside its module's responsibility.
@@ -62,7 +64,7 @@ Explicitly specify how `CHECK_CAS`, broker redirect, session reset, autocommit, 
 - Type/codec unit tests, protocol framing fuzz tests, Go race tests (`go test -race ./...`), cancellation/timeout tests, and `database/sql` contract tests.
 - Real CUBRID tests with exact versions and observed pass counts, including broker/CAS restart, stale handles, transactions and ambiguous failures. Compare semantically important outcomes with JDBC as an independent reference where justified.
 - API documentation and real examples using Go idioms (`context.WithTimeout`, `db.QueryContext`, `defer rows.Close()`, `rows.Err()`).
-- No automatic Go 1.0 release. Stability requires evidence. For Go modules, a future breaking v2+ needs a matching `/v2` module/import path. See existing [compatibility issue #57](https://github.com/cubrid-lab/cubrid-go/issues/57).
+- No 1.0 release is targeted and no API freeze is planned; releases stay on 0.x. Stability requires evidence. For Go modules, a future breaking v2+ needs a matching `/v2` module/import path. See existing [compatibility issue #57](https://github.com/cubrid-lab/cubrid-go/issues/57).
 - The Go driver and `gorm-cubrid` may coordinate **compatible major generations** once both are stable, but minor/patch versions remain independent; version strings do not replace the tested dependency matrix.
 
 ## Follow-up work

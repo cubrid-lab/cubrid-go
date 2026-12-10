@@ -76,9 +76,9 @@ Release automation may prepare a candidate PR, but **must not skip the review, r
 
 Related current issues: [#39](https://github.com/cubrid-lab/cubrid-go/issues/39), [#41](https://github.com/cubrid-lab/cubrid-go/issues/41), [#43](https://github.com/cubrid-lab/cubrid-go/issues/43).
 
-## 1.0 release gate
+## Stability bar for any future 1.0 proposal
 
-A 1.0 release requires: a reviewed/frozen public interface, documented supported runtime and CUBRID matrix, real-database evidence for advertised database behavior, transaction/result/precision/error correctness, packaged consumer/install test, reproducible CI, explicit unsupported features, and upgrade instructions from 0.x. Documentation or test-count badges alone do not satisfy this gate.
+No 1.0 release is planned or targeted (see [`ROADMAP.md`](../ROADMAP.md)); releases continue on the 0.x line. Should a 1.0 ever be proposed, it would require: a reviewed/frozen public interface, documented supported runtime and CUBRID matrix, real-database evidence for advertised database behavior, transaction/result/precision/error correctness, packaged consumer/install test, reproducible CI, explicit unsupported features, and upgrade instructions from 0.x. Documentation or test-count badges alone do not satisfy this gate.
 
 Design PRs may be developed as drafts in parallel, but **must not be treated as implementing or approving a release contract**. Do not remove, overwrite or silently narrow an existing 0.x public feature while preparing this policy.
 
