@@ -15,7 +15,7 @@ cubrid-go must verify its own published interface, negative and failure paths, t
 3. **Cancellation and cleanup.** Treat `Context` cancellation during request I/O as ambiguous unless absence of execution is established. Restore socket deadlines carefully; ensure statement/cursor cleanup cannot send a stale handle to a new CAS process.
 4. **Data truthfulness.** Preserve `database/sql/driver.Value` and `sql.Scanner` semantics for BIGINT, precise NUMERIC, Unicode, NULL, bytes, timestamps, collections and LOBs where supported; otherwise return a typed conversion error. Detect lossy coercion before release.
 5. **Protocol security:** reject invalid/truncated length fields, protect against uncontrolled allocation, avoid interpolated-SQL injection and credential leakage, and test bad encodings and broker redirects.
-6. **Driver versus ORM boundary:** `cubrid-go` owns CAS transport and `database/sql`; `gorm-cubrid` owns GORM-specific SQL and migrations. The existing in-driver dialector requires a compatibility migration rather than immediate deletion.
+6. **Driver versus ORM boundary:** `cubrid-go` owns CAS transport and `database/sql`; the GORM-specific SQL and migrations live in the separate module `github.com/cubrid-lab/cubrid-go/dialector` (directory `dialector/`) in this repository, which the driver module must not import or depend on. The standalone `gorm-cubrid` repository is not the owner of GORM support.
 
 ## Required code-review and test evidence
 

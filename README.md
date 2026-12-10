@@ -442,7 +442,6 @@ Use the [development setup guide](docs/DEVELOPMENT_SETUP.md) for the actual lang
 | Package | Description |
 |:--------|:------------|
 | [cubrid-go](https://github.com/cubrid-lab/cubrid-go) | database/sql driver; GORM dialector in the `dialector` module |
-| [gorm-cubrid](https://github.com/cubrid-lab/gorm-cubrid) | GORM dialect for CUBRID |
 
 ## Roadmap
 
