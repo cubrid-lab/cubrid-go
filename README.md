@@ -294,7 +294,7 @@ guessing, because an incorrect mode would silently corrupt string data.
 | `CHAR`, `VARCHAR`, `STRING` | `string` |
 | `DATE`, `TIME`, `DATETIME`, `TIMESTAMP` | `time.Time` (UTC) |
 | `BIT`, `BIT VARYING`, `BLOB`, `CLOB` | `[]byte` (an empty value is an empty, non-nil `[]byte`) |
-| `SET`, `MULTISET`, `SEQUENCE` | not supported yet: reading one returns a `malformed CAS reply` error ([#104](https://github.com/cubrid-lab/cubrid-go/issues/104)) |
+| `SET`, `MULTISET`, `SEQUENCE` | not supported yet; do not read them until [#104](https://github.com/cubrid-lab/cubrid-go/issues/104) is fixed |
 
 ## GORM Type Mapping
 

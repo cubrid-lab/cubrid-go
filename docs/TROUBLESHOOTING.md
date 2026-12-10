@@ -178,9 +178,9 @@ exactly the size the reply declares for it; a value whose size does not fit
 its column type (for example an INTEGER that is not 4 bytes) fails the reply,
 so it cannot shift the columns after it. A reply that fails these
 checks comes from a broken or incompatible CAS, a proxy that corrupted the
-stream, or something that is not a CUBRID broker on that port. A query that
-returns a `SET`, `MULTISET` or `SEQUENCE` column also fails this way, because
-the driver cannot decode collections yet
+stream, or something that is not a CUBRID broker on that port. Reading a
+`SET`, `MULTISET` or `SEQUENCE` column of numbers or dates also fails this
+way, because the driver cannot decode collections yet
 ([#104](https://github.com/cubrid-lab/cubrid-go/issues/104)).
 
 For a reply to a query, `rows.Next()`, `Commit` or `Rollback`, the driver
@@ -420,12 +420,15 @@ db.QueryRow("SELECT content FROM docs WHERE id = ?", 1).Scan(&content)
 
 ### SET/MULTISET/SEQUENCE columns
 
-Collection types are returned as server-formatted strings:
+The driver does not decode collection values yet
+([#104](https://github.com/cubrid-lab/cubrid-go/issues/104)). It records a
+collection column as its element type, so reading a collection of numbers or
+dates fails with a `malformed CAS reply` error, and a collection of strings is
+returned as its encoded bytes, not as a readable string. CUBRID cannot cast a
+collection to a string, but `TABLE()` returns its elements as rows:
 
 ```go
-var tags string
-db.QueryRow("SELECT tags FROM products WHERE id = 1").Scan(&tags)
-// tags = "{go, database, cubrid}" — parse as needed
+rows, err := db.Query(`SELECT p.id, t.tag FROM products p, TABLE(p.tags) AS t(tag) WHERE p.id = ?`, 1)
 ```
 
 ### MONETARY type
