@@ -49,6 +49,9 @@ type fakeCAS struct {
 	// write for a request with function code fc; fc is 0 for the
 	// OpenDatabase reply. Tests use it to send malformed replies.
 	rewrite func(fc byte, reply []byte) []byte
+	// autoCommits records the autocommit flag of each PREPARE_AND_EXECUTE
+	// request, in order.
+	autoCommits []bool
 }
 
 func newFakeCAS(t *testing.T) *fakeCAS {
@@ -186,6 +189,10 @@ func (f *fakeCAS) serve(session int, nc net.Conn) {
 			query := string(body[12 : 12+n-1])
 			handles = append(handles, query)
 			f.record(fmt.Sprintf("%s PREPARE_AND_EXECUTE %s", name, query))
+			// After the SQL: addByte(prepare flag), then addByte(autocommit).
+			f.mu.Lock()
+			f.autoCommits = append(f.autoCommits, body[12+n+2*(SizeInt+SizeByte)-1] == 1)
+			f.mu.Unlock()
 			if strings.HasPrefix(query, "INSERT") {
 				reply = outTranPacket(append(noColumnPrepareBody(base+int32(len(handles)), StmtInsert),
 					oneRowAffectedBody(StmtInsert)...))
