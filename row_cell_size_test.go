@@ -3,6 +3,7 @@ package cubrid
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -162,9 +163,8 @@ func TestRowCellSizeExact(t *testing.T) {
 // TestRowCellSizesIntegration checks against a live server that every cell
 // is read at its declared size: values of each fixed-size type, followed by an
 // INTEGER that must still read 42, an empty BIT VARYING (size 0) that is an
-// empty value and not NULL, and a collection column, which the driver records
-// with its element type (#104): reading it must fail instead of shifting the
-// column after it.
+// empty value and not NULL, and a collection, which the driver does not
+// decode: reading it must fail instead of shifting the column after it.
 func TestRowCellSizesIntegration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test in short mode")
@@ -200,10 +200,11 @@ func TestRowCellSizesIntegration(t *testing.T) {
 		t.Fatalf("NULL BIT VARYING = %#v, want nil", null)
 	}
 
-	// Collection decoding is #104; until then the cell must not be read as
-	// its element type, and the next column must not be read from inside it.
-	err = db.QueryRow("SELECT {1,2,3}, 42").Scan(new(interface{}), &x)
-	if !errors.Is(err, errMalformedReply) {
-		t.Fatalf("SELECT {1,2,3}, 42: err = %v, x = %d; want a malformed-reply error", err, x)
+	// A collection literal is a SEQUENCE. The driver does not decode
+	// collections; the value must be reported as unsupported, not read as
+	// its element type and not shift the column after it.
+	err = db.QueryRow("SELECT {1,2,3}, 42").Scan(new(interface{}), new(int64))
+	if err == nil || !strings.Contains(err.Error(), "SEQUENCE values are not supported") {
+		t.Fatalf("SELECT {1,2,3}, 42: err = %v; want the unsupported SEQUENCE error", err)
 	}
 }

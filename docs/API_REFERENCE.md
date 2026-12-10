@@ -412,7 +412,7 @@ When reading result rows, the driver returns these Go types:
 | `TIMESTAMP`, `DATETIME` | `time.Time` | Normalized to UTC |
 | `BIT`, `BIT VARYING` | `[]byte` | An empty value is an empty, non-nil `[]byte`, not `nil` |
 | `BLOB`, `CLOB` | `[]byte` | Raw bytes only |
-| `SET`, `MULTISET`, `SEQUENCE` | not supported yet | Do not read collection columns until [#104](https://github.com/cubrid-lab/cubrid-go/issues/104) is fixed: the driver records the element type, so reading a collection of numbers or dates fails with a `malformed CAS reply` error (and the connection is discarded), and a collection of strings is returned as its encoded bytes |
+| `SET`, `MULTISET`, `SEQUENCE` | not supported yet | `rows.Next` (and `Scan`) returns `cubrid: column "<name>": SET values are not supported yet` (or `MULTISET`, `SEQUENCE`); the connection stays usable. `ColumnTypeDatabaseTypeName` reports `SET`, `MULTISET` or `SEQUENCE`. A collection literal such as `{1,2,3}` is a `SEQUENCE`. The Go mapping is to be decided in [#70](https://github.com/cubrid-lab/cubrid-go/issues/70) |
 | `ENUM` | `string` | |
 | `NULL` | `nil` | |
 

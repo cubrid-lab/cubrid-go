@@ -66,7 +66,20 @@ func parseColumnMetadata(reader *PacketReader, count int) []ColumnMetaData {
 		legacyType := int(reader.parseByte())
 		var colType int
 		if legacyType&0x80 != 0 {
+			// Bit 0x80 means a second type byte follows. For a collection
+			// column, bits 0x60 hold the collection kind and the second
+			// byte is only its element type, so the kind must be kept:
+			// recording the element type would decode the collection's
+			// cells as that type.
 			colType = int(reader.parseByte())
+			switch legacyType & 0x60 {
+			case 0x20:
+				colType = TypeSet
+			case 0x40:
+				colType = TypeMultiset
+			case 0x60:
+				colType = TypeSequence
+			}
 		} else {
 			colType = legacyType
 		}
@@ -161,12 +174,20 @@ func readValue(reader *PacketReader, colType int, size int) interface{} {
 		return reader.parseRawBytes(size)
 	case TypeBlob, TypeClob:
 		return reader.parseRawBytes(size) // raw LOB handle
+	case TypeSet, TypeMultiset, TypeSequence:
+		reader.take(size)
+		return unsupportedValue(typeName(colType))
 	case TypeNull:
 		return nil
 	default:
 		return reader.parseRawBytes(size)
 	}
 }
+
+// unsupportedValue stands for a row value of a type the driver cannot decode
+// yet (SET, MULTISET, SEQUENCE). rows.Next reports it as an error instead of
+// handing it to database/sql. It holds the type's name.
+type unsupportedValue string
 
 // cellSizeNull is the cell size the CAS sends for a NULL value. Any other
 // negative size is malformed; size 0 is an empty value (CUBRID 11.4 sends it
