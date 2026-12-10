@@ -66,7 +66,9 @@ flowchart TD
 | GORM | ≥ 1.25 | ORM (optional, for dialector) |
 
 **Zero runtime dependencies** for the core driver — uses only Go standard library.
-GORM is required only when using the dialector.
+The driver module's `go.mod` requires no other module. The dialector is the
+separate module `github.com/cubrid-lab/cubrid-go/dialector`, so GORM is
+downloaded only by programs that use it.
 
 ### 2.3 DSN Format
 
@@ -210,11 +212,13 @@ CUBRID's CAS protocol supports server-side parameter binding, but testing reveal
 inconsistencies with certain data types. Client-side SQL interpolation with proper
 escaping provides more reliable behavior across CUBRID versions.
 
-### 8.3 Why GORM Dialector in Same Repo
+### 8.3 Why GORM Dialector in Same Repo, Separate Module
 
 The dialector is small (~300 lines) and tightly coupled to the driver's behavior.
-Keeping it in the same repository avoids version synchronization issues and makes
-it easier to test together.
+Keeping it in the same repository makes it easier to test together. It is a
+separate Go module (`dialector/go.mod`, tagged `dialector/vX.Y.Z`) so that the
+driver module stays free of GORM and its dependencies
+([#112](https://github.com/cubrid-lab/cubrid-go/issues/112)).
 
 ---
 

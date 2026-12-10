@@ -6,7 +6,7 @@
 
 # cubrid-go
 
-**Pure Go database driver for CUBRID** — `database/sql` interface + GORM dialector, no CGO required.
+**Pure Go database driver for CUBRID** — `database/sql` interface, no CGO required, plus a GORM dialector in a separate module.
 
 <!-- BADGES:START -->
 [![Go Reference](https://pkg.go.dev/badge/github.com/cubrid-lab/cubrid-go.svg)](https://pkg.go.dev/github.com/cubrid-lab/cubrid-go)
@@ -24,7 +24,7 @@
 | **CGO Required** | No — pure Go | Yes |
 | **Cross-compilation** | `GOOS=linux GOARCH=arm64 go build` | Requires C toolchain |
 | **database/sql** | Native interface | Wrapper needed |
-| **GORM Support** | Built-in dialector | Not available |
+| **GORM Support** | Dialector module in this repository | Not available |
 | **Connection Pool** | Go standard (`database/sql`) | Manual management |
 | **Deployment** | Single binary | Shared library dependency |
 
@@ -37,6 +37,14 @@ go get github.com/cubrid-lab/cubrid-go
 ```
 
 **Requirements**: Go 1.21+
+
+The driver module depends only on the Go standard library. The GORM dialector is a separate module, so only programs that use it download GORM:
+
+```bash
+go get github.com/cubrid-lab/cubrid-go/dialector
+```
+
+> **Upgrading a GORM program from v0.3.0 or earlier:** in releases after v0.3.0, the `dialector` package is no longer part of the driver module. The import path `github.com/cubrid-lab/cubrid-go/dialector` and its API are unchanged, but the module must be required on its own. If `go build` reports `no required module provides package github.com/cubrid-lab/cubrid-go/dialector`, run `go get github.com/cubrid-lab/cubrid-go/dialector` (or `go mod tidy`). See [the GORM guide](docs/GORM.md#upgrading-from-v030-or-earlier).
 
 > **Import path change:** the module path is `github.com/cubrid-lab/cubrid-go` starting with v0.3.0. v0.2.1 and earlier are published as `github.com/cubrid-labs/cubrid-go`. See the [upgrade notes](docs/releases/v0.3.0.md#upgrade-notes) to migrate.
 
@@ -84,6 +92,8 @@ func main() {
 ```
 
 ### GORM
+
+Requires `go get github.com/cubrid-lab/cubrid-go/dialector` (see [Installation](#installation)).
 
 ```go
 package main
@@ -235,7 +245,7 @@ Measure under production-like load and adjust from there. If requests begin queu
 | `database/sql` driver | ✅ | Full interface |
 | Parameterized queries (`?`) | ✅ | Client-side interpolation |
 | Transactions (`Begin/Commit/Rollback`) | ✅ | |
-| GORM dialector | ✅ | Models, migrations, CRUD |
+| GORM dialector | ✅ | Models, migrations, CRUD; separate module `github.com/cubrid-lab/cubrid-go/dialector` |
 | GORM AutoMigrate | ✅ | Create tables, add columns |
 | Server-side cursor / lazy fetch | ✅ | Batches of 100 rows |
 | Result streaming (FETCH) | ✅ | Memory-efficient |
@@ -293,8 +303,8 @@ guessing, because an incorrect mode would silently corrupt string data.
 | `NUMERIC` | `string` |
 | `CHAR`, `VARCHAR`, `STRING` | `string` |
 | `DATE`, `TIME`, `DATETIME`, `TIMESTAMP` | `time.Time` (UTC) |
-| `BIT`, `BIT VARYING`, `BLOB`, `CLOB` | `[]byte` |
-| `SET`, `MULTISET`, `SEQUENCE` | `string` |
+| `BIT`, `BIT VARYING`, `BLOB`, `CLOB` | `[]byte` (an empty value is an empty, non-nil `[]byte`) |
+| `SET`, `MULTISET`, `SEQUENCE` | not supported yet; do not read them until [#104](https://github.com/cubrid-lab/cubrid-go/issues/104) is fixed |
 
 ## GORM Type Mapping
 
@@ -357,7 +367,7 @@ flowchart TD
     R --> C8[rows.go\ndatabase/sql Rows lazy server-side cursor FC=8]
     R --> C9[tx.go\ndatabase/sql Tx COMMIT / ROLLBACK FC=1]
     R --> C10[driver.go\nDriver registration + DSN parser]
-    R --> D[dialector/]
+    R --> D[dialector/ separate Go module]
     D --> D1[cubrid.go\nGORM Dialector + Migrator]
 ```
 
@@ -392,6 +402,8 @@ db, err := sql.Open("cubrid", "cubrid://dba:@localhost:33000/demodb")
 ```
 
 ### How do I use CUBRID with GORM?
+
+Add the dialector module with `go get github.com/cubrid-lab/cubrid-go/dialector`, then:
 
 ```go
 import (
@@ -429,7 +441,7 @@ Use the [development setup guide](docs/DEVELOPMENT_SETUP.md) for the actual lang
 
 | Package | Description |
 |:--------|:------------|
-| [cubrid-go](https://github.com/cubrid-lab/cubrid-go) | database/sql driver + GORM dialector |
+| [cubrid-go](https://github.com/cubrid-lab/cubrid-go) | database/sql driver; GORM dialector in the `dialector` module |
 | [gorm-cubrid](https://github.com/cubrid-lab/gorm-cubrid) | GORM dialect for CUBRID |
 
 ## Roadmap

@@ -22,6 +22,20 @@ jobs:
       - name: Go vet (GORM dialector module)
         working-directory: dialector
         run: go vet ./...
+      - name: Dialector requires a driver without the dialector package
+        working-directory: dialector
+        run: |
+          # The replace directive hides this requirement in CI, but consumers
+          # use it. Driver v0.3.0 and earlier contain the dialector package,
+          # so requiring them makes the import ambiguous.
+          req=$(go mod edit -json | jq -r '.Require[] | select(.Path == "github.com/cubrid-lab/cubrid-go") | .Version')
+          # Compare the release core only: a prerelease or pseudo-version of
+          # v0.3.0 (v0.3.0-rc.1, v0.3.0-0.2026...) sorts before v0.3.0.
+          core=${req%%[-+]*}
+          if [ -z "$req" ] || [ "$(printf '%s\n' v0.3.0 "$core" | sort -V | tail -n1)" = v0.3.0 ]; then
+            echo "::error::dialector/go.mod requires github.com/cubrid-lab/cubrid-go '$req'; it must require a version after v0.3.0 (docs/RELEASE_PROCESS.md#the-gorm-dialector-module)."
+            exit 1
+          fi
       - name: Driver module requires only the standard library
         run: |
           modules=$(go list -m all)

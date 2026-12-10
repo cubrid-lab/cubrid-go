@@ -137,6 +137,9 @@ gofmt -w .
 # Vet
 go vet ./...
 
+# Vet the GORM dialector, a separate module that ./... does not include
+(cd dialector && go vet ./...)
+
 # Lint (if golangci-lint is installed)
 golangci-lint run
 ```

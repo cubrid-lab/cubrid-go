@@ -1,17 +1,17 @@
 # cubrid-go
 
-> Pure Go database driver for CUBRID. Implements Go's `database/sql` interface and includes a GORM dialector. No CGO, no native libraries required.
+> Pure Go database driver for CUBRID. Implements Go's `database/sql` interface; a GORM dialector is available as a separate module in the same repository. No CGO, no native libraries required.
 
 cubrid-go speaks the CUBRID CAS (Client Application Server) wire protocol directly over TCP, ported from the pycubrid Python implementation. It provides both a low-level `database/sql` driver and a high-level GORM ORM dialector.
 
 Key facts:
 - DSN format: `cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s]`
-- Import path: `github.com/cubrid-lab/cubrid-go` (driver), `github.com/cubrid-lab/cubrid-go/dialector` (GORM)
+- Import path: `github.com/cubrid-lab/cubrid-go` (driver module, standard library only), `github.com/cubrid-lab/cubrid-go/dialector` (GORM, its own module since the release after v0.3.0)
 - Register: `import _ "github.com/cubrid-lab/cubrid-go"` then `sql.Open("cubrid", dsn)`
 - GORM: `gorm.Open(cubrid.Open(dsn), &gorm.Config{})`
 - Features: parameterized queries, transactions, server-side cursors, result streaming, last insert ID, connection pooling (via `database/sql`)
 - GORM features: AutoMigrate, full CRUD, relationships, advanced queries
-- Install: `go get github.com/cubrid-lab/cubrid-go`
+- Install: `go get github.com/cubrid-lab/cubrid-go`; for GORM, `go get github.com/cubrid-lab/cubrid-go/dialector`
 
 ## Docs
 
