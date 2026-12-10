@@ -4,7 +4,7 @@
 
 **GORM ownership (2026-12-10):** the `gorm-cubrid` ownership proposal in this document is superseded. GORM support stays in this repository as the separate module `github.com/cubrid-lab/cubrid-go/dialector` ([GORM.md](GORM.md)); the parts below that name `gorm-cubrid` are kept as the original proposal.
 
-**Current direction (2026-12):** incremental stabilization of the existing 0.x code, not a rewrite and not a new shared driver layer. There is no 1.0 target or API freeze. Work is ordered by dependency in [`ROADMAP.md`](../ROADMAP.md) ([#141](https://github.com/cubrid-lab/cubrid-go/issues/141)): verified correctness fixes and binding evidence ([#110](https://github.com/cubrid-lab/cubrid-go/issues/110), [#142](https://github.com/cubrid-lab/cubrid-go/issues/142)) come before broad API refactoring, and [#112](https://github.com/cubrid-lab/cubrid-go/issues/112) owns dependency separation. The standard-library-only core is a goal, not the current state.
+**Current direction (2026-12):** incremental stabilization of the existing 0.x code, not a rewrite and not a new shared driver layer. There is no 1.0 target or API freeze. Work is ordered by dependency in [`ROADMAP.md`](../ROADMAP.md) ([#141](https://github.com/cubrid-lab/cubrid-go/issues/141)): verified correctness fixes and binding evidence ([#110](https://github.com/cubrid-lab/cubrid-go/issues/110), [#142](https://github.com/cubrid-lab/cubrid-go/issues/142)) come before broad API refactoring, and [#112](https://github.com/cubrid-lab/cubrid-go/issues/112) owns dependency separation. The root module now requires only the standard library; CI enforces it.
 
 ## Foundation: CUBRID semantics, Go interfaces
 

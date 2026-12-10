@@ -7,7 +7,7 @@
 ## Direction
 
 - **Native CAS driver.** `cubrid-go` is a pure-Go CUBRID CAS driver behind `database/sql`. CUBRID server behavior, verified against a live server, is the correctness oracle.
-- **Standard-library-only core (goal).** The root module should depend only on the Go standard library. Separating GORM from it is tracked in [#112](https://github.com/cubrid-lab/cubrid-go/issues/112); it is a goal, not yet the current state.
+- **Standard-library-only core.** The root module depends only on the Go standard library, and CI fails if it requires any other module. GORM lives in its own module ([#112](https://github.com/cubrid-lab/cubrid-go/issues/112)).
 - **Separate GORM ownership.** GORM support is owned by this repository as the separate module `github.com/cubrid-lab/cubrid-go/dialector` (see [`docs/GORM.md`](docs/GORM.md)). The standalone `gorm-cubrid` repository is not pursued.
 - **Verified compatibility.** A CUBRID version or feature is described as supported only with live-server evidence for it. A passing CI run on one server version is not evidence for other versions ([#63](https://github.com/cubrid-lab/cubrid-go/issues/63)).
 - **Incremental 0.x releases.** Fixes and features ship as 0.x releases behind the release gate. There is no 1.0 target, no API freeze and no performance-parity commitment. Exported symbols and the module path are preserved; any unavoidable change goes through [`docs/RELEASE_POLICY.md`](docs/RELEASE_POLICY.md) with migration notes.

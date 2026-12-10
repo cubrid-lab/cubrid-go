@@ -89,7 +89,7 @@ Design PRs may be developed as drafts in parallel, but **must not be treated as 
 - Go `*sql.DB` owns pool management; `cubrid-go` owns physical CAS sessions. A fix that replays an uncertain DML statement after a timeout is **not** backward-compatible correctness.
 - Use Go's **Semantic Import Versioning**. For v0/v1 the existing module import path has no `/v1`; for a future v2 release, the module path/imports need `/v2` and a worked migration guide. See https://go.dev/ref/mod#major-version-suffixes.
 - Release preflight: `go test ./...`, `go test -race ./...`, `go vet ./...`, `cd dialector && go vet ./... && go test ./...` (a separate module that `./...` does not include), build/consumer installation of the actual tagged module, real CUBRID behavioral tests, and import-path validation. Record tests not run and do not claim success.
-- The Go driver must not wait for GORM features to be complete to release a correct driver PATCH/MINOR. The duplicate `cubrid-go/dialector` feature must be handled by a **separately reviewed transition**, not silently removed.
+- The Go driver must not wait for GORM features to be complete to release a correct driver PATCH/MINOR.
 - The driver module requires no module outside the Go standard library; CI fails if it does. The GORM dialector is the separate module `github.com/cubrid-lab/cubrid-go/dialector` with its own `dialector/vX.Y.Z` tags and SemVer ([#112](https://github.com/cubrid-lab/cubrid-go/issues/112)); see [RELEASE_PROCESS.md](RELEASE_PROCESS.md#the-gorm-dialector-module) for the tag order.
 
 Related: [Go compatibility #57](https://github.com/cubrid-lab/cubrid-go/issues/57) and [native driver design #60](https://github.com/cubrid-lab/cubrid-go/issues/60).
