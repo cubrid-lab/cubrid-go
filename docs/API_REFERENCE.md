@@ -66,7 +66,7 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s]
 | `port`       | `int`      | `33000`     | CUBRID broker port                                     |
 | `database`   | `string`   | *(required)* | Target database name                                  |
 | `autocommit` | `bool`     | `true`      | Enable auto-commit mode                                |
-| `timeout`    | `duration` | `30s`       | Connection timeout ([Go duration](https://pkg.go.dev/time#ParseDuration) format) |
+| `timeout`    | `duration` | `30s`       | Connection timeout ([Go duration](https://pkg.go.dev/time#ParseDuration) format). Also bounds each request for more rows (`FETCH`), `Commit` and `Rollback`, which take no context; `0` disables the bound |
 
 ### DSN Examples
 
@@ -187,6 +187,13 @@ if err := rows.Err(); err != nil {
 }
 ```
 
+> **Fetching more rows:** `rows.Next()` reads rows in blocks; when a block
+> runs out it asks the server for the next one (`FETCH`). That request honors
+> the context passed to `db.QueryContext` (canceling it, or reaching its
+> deadline, ends iteration with the context's error) and is bounded by the DSN
+> `timeout`. An interrupted `FETCH` retires the connection. See
+> [Concurrency](CONCURRENCY.md).
+
 Query a single row:
 
 ```go
@@ -295,7 +302,7 @@ if err := tx.Commit(); err != nil {
 }
 ```
 
-> **Behavior**: `Begin()` sets `autoCommit = false`. After `Commit()` or `Rollback()`, auto-commit is restored to the value configured in the DSN (`autocommit`, default `true`). If the CAS rejects the end-of-transaction request, the connection is discarded instead of returned to the pool, because its transaction state is unknown.
+> **Behavior**: `Begin()` sets `autoCommit = false`. After `Commit()` or `Rollback()`, auto-commit is restored to the value configured in the DSN (`autocommit`, default `true`). If the CAS rejects the end-of-transaction request, the connection is discarded instead of returned to the pool, because its transaction state is unknown. `Commit()` and `Rollback()` take no context; the end-of-transaction request is bounded by the DSN `timeout`. If its reply does not arrive in time, the call returns an `*OperationalError` saying the outcome is unknown (the transaction may or may not have committed; it is never reported as a success or as `driver.ErrBadConn`), and the connection is discarded.
 
 > **`sql.TxOptions`**: `db.BeginTx` (and `sql.Conn.BeginTx`) honor `Isolation: sql.LevelReadCommitted` and `sql.LevelRepeatableRead`. The driver reads the session's isolation level, sets the requested one for the transaction (nothing is set if the session already has it) and puts the previous level back when the transaction ends. `nil` options, the zero value and `sql.LevelDefault` keep the session's level. These return an error before anything is sent: any other level (`cubrid: driver does not support isolation level Serializable`, and likewise for read uncommitted, write committed, snapshot and linearizable; CUBRID 11.x serializable behaves as repeatable read, so it is rejected rather than weakened) and `ReadOnly: true` (`cubrid: driver does not support read-only transactions`). With `autocommit=false`, a non-default level is also refused while statements run outside a transaction have left one open (`cubrid: cannot set the isolation level while the session has an open transaction; commit or roll back first`); commit or roll back first. If the CAS rejects the new level, `BeginTx` returns its error and no transaction starts. If putting the previous level back fails after `Commit` or `Rollback` (or gets no reply within the DSN `timeout`), the call still returns the transaction's own result, and the connection is discarded instead of returned to the pool. If the CAS session is replaced (reconnect) before the transaction's first statement, the requested level is set again on the new session; if that fails, the statement is not sent, it returns an error and the connection is discarded.
 
