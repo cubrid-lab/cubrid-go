@@ -496,7 +496,7 @@ The driver's `FormatValue()` function escapes all string values. However, for ma
 cat > docker-compose.yml <<EOF
 services:
   cubrid:
-    image: cubrid/cubrid:11.2
+    image: cubrid/cubrid:11.4
     container_name: cubrid-test
     ports:
       - "33000:33000"

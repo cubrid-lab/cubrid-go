@@ -21,7 +21,7 @@ Optional checks: `go test -race -short ./...`, `go build ./...`, `make doctor`. 
 
 ## Real CUBRID on an isolated local environment
 
-The repository contains `docker-compose.yml` using `cubrid/cubrid:${CUBRID_VERSION:-11.2}`, `CUBRID_DB=testdb` and host port 33000. The service health check executes SQL using `csql`; also verify the actual broker is reachable before treating the integration suite as executed.
+The repository contains `docker-compose.yml` using `cubrid/cubrid:${CUBRID_VERSION:-11.4}` (set `CUBRID_VERSION` to diagnose another version), `CUBRID_DB=testdb` and host port 33000. The service health check executes SQL using `csql`; also verify the actual broker is reachable before treating the integration suite as executed.
 
 ```sh
 docker compose up -d
@@ -37,7 +37,7 @@ tables named `go_test_<purpose>_<random hex>` with a plain `CREATE TABLE` and dr
 `t.Cleanup`; it never drops or reuses a pre-existing table (such as a fixed `go_test_basic`), and a
 failing cleanup `DROP` fails the test.
 
-Use a disposable test DB only. Existing CI has CUBRID 11.0 and 11.2 lanes, not comprehensive 10.2–11.4 evidence. Record actual test names/case counts, Go version, database version and skips. An integration test job that executes zero meaningful queries is not passing DB evidence. Do not infer that a healthy container alone establishes correctness.
+Use a disposable test DB only. Ordinary CI runs the integration tests against a single CUBRID 11.4 server (the moving `11.4` image tag; the job summary records the image digest and engine version). That is not evidence for 10.x, 11.0 or 11.2, and not comprehensive 10.2–11.4 evidence; older versions belong to the release gate ([#63](https://github.com/cubrid-lab/cubrid-go/issues/63)). CI fails the job if no `Integration` test passes or if a top-level live test is skipped. Record actual test names/case counts, Go version, database version and skips. An integration test job that executes zero meaningful queries is not passing DB evidence. Do not infer that a healthy container alone establishes correctness.
 
 ## Integration with the ORM and distribution
 
