@@ -84,7 +84,7 @@ jobs:
             echo "### CUBRID live-test server"
             echo "- Image tag: cubrid/cubrid:11.4 (a moving tag, not a patch pin)"
             echo "- Image digest: $(docker inspect --format '{{index .RepoDigests 0}}' "$image_id" 2>/dev/null || echo "$image_id")"
-            echo "- Engine: $(docker exec "$id" cubrid_rel 2>&1 | head -n 1)"
+            echo "- Engine: $(docker exec "$id" cubrid_rel 2>&1 | grep -m1 CUBRID)"
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Wait for the CUBRID broker port
         run: |
