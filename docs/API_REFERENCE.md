@@ -95,18 +95,25 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s]
 | Condition | Error |
 |:----------|:------|
 | Invalid URL syntax | `cubrid: invalid DSN: cannot parse as a URL` |
-| Database name contains `@` | `cubrid: invalid DSN: database name contains "@"; percent-encode special characters in the password` |
+| `@` after the host (in the database name, options or fragment) | `cubrid: invalid DSN: "@" after the host; percent-encode special characters in the password` |
 | Wrong scheme (not `cubrid://`) | `cubrid: DSN scheme must be 'cubrid', got "..."` |
-| Port number out of range | `cubrid: invalid port: value out of range` |
+| Port number does not fit in an `int` | `cubrid: invalid port: value out of range` |
 | Invalid `autocommit` value | `cubrid: invalid autocommit: invalid syntax` |
 | Invalid `timeout` value | `cubrid: invalid timeout: not a duration such as 30s` |
 | Missing database name | `cubrid: database name is required in DSN` |
 
-These errors do not include the password, and only the wrong-scheme error
-quotes part of the DSN (the scheme). Percent-encode special characters in the
-password (for example `/` as `%2F`, `?` as `%3F`, `#` as `%23`):
-unescaped, they move part of the password into the host, port, database name
-or options.
+These errors do not include the password. Only the wrong-scheme error quotes
+part of the DSN: the scheme, which is the user name when `cubrid://` is
+missing (`dba:secret@...` gives `got "dba"`), never the password.
+
+Percent-encode special characters in the user name and password (for example
+`/` as `%2F`, `?` as `%3F`, `#` as `%23`, `%` as `%25`, space as `%20`).
+Unescaped, `/`, `?` or `#` end the user information early: the user name and
+the start of the password become the host and port, and the rest moves into
+the database name, the options or the ignored URL fragment. Such a DSN is
+rejected, as an invalid URL or with the `"@" after the host` error. For the
+same reason, a database name cannot contain `@`, even percent-encoded as
+`%40`, and an option value cannot contain an unescaped `@`.
 
 Error chains: the invalid URL error does not wrap the `*url.Error` from
 `net/url`, because that error and its reason can repeat parts of the DSN;

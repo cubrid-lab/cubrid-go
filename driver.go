@@ -115,11 +115,12 @@ func parseDSN(dsn string) (*config, error) {
 	if len(u.Path) > 1 {
 		cfg.database = u.Path[1:]
 	}
-	// A database name cannot contain "@". It gets one when an unescaped
-	// "/" in a digit-only password makes "user:password" the host and
-	// port; dialing that address would put the password in the error.
-	if strings.Contains(cfg.database, "@") {
-		return nil, errors.New(`cubrid: invalid DSN: database name contains "@"; percent-encode special characters in the password`)
+	// An "@" after the host means an unescaped "/", "?" or "#" in the
+	// password ended the userinfo early: "user:<start of password>" became
+	// the host and port, and the rest moved into the path, query or
+	// fragment. Dialing that address would put the password in the error.
+	if strings.Contains(u.Path, "@") || strings.Contains(u.RawQuery, "@") || strings.Contains(u.Fragment, "@") {
+		return nil, errors.New(`cubrid: invalid DSN: "@" after the host; percent-encode special characters in the password`)
 	}
 
 	if u.User != nil {
@@ -127,9 +128,8 @@ func parseDSN(dsn string) (*config, error) {
 		cfg.password, _ = u.User.Password()
 	}
 
-	// The option values are not included in errors: with an unescaped
-	// "?" in a password that starts with digits, the rest of the password
-	// is parsed as the query string.
+	// The option values are not included in errors, so that a password
+	// pasted into an option by mistake is not logged.
 	q := u.Query()
 	if v := q.Get("autocommit"); v != "" {
 		b, err := strconv.ParseBool(v)

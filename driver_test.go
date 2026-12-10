@@ -132,11 +132,35 @@ func TestParseDSN_InvalidDSNDoesNotLeakPassword(t *testing.T) {
 			name:          "question mark after digits moves the password into the timeout option",
 			dsn:           "cubrid://dba:1?timeout=s3cr3t-pass@localhost:33000/testdb",
 			secret:        "s3cr3t-pass",
-			wantErrPrefix: "cubrid: invalid timeout",
+			wantErrPrefix: "cubrid: invalid DSN",
 		},
 		{
 			name:          "question mark after digits moves the password into the autocommit option",
 			dsn:           "cubrid://dba:1?autocommit=s3cr3t-pass@localhost:33000/testdb",
+			secret:        "s3cr3t-pass",
+			wantErrPrefix: "cubrid: invalid DSN",
+		},
+		{
+			name:          "slash then question mark in password",
+			dsn:           "cubrid://dba:123/x?s3cr3t@localhost:33000/testdb",
+			secret:        "123/x?s3cr3t",
+			wantErrPrefix: "cubrid: invalid DSN",
+		},
+		{
+			name:          "slash then hash in password",
+			dsn:           "cubrid://dba:123/x#s3cr3t@localhost:33000/testdb",
+			secret:        "123/x#s3cr3t",
+			wantErrPrefix: "cubrid: invalid DSN",
+		},
+		{
+			name:          "password value in the timeout option",
+			dsn:           "cubrid://dba@localhost:33000/testdb?timeout=s3cr3t-pass",
+			secret:        "s3cr3t-pass",
+			wantErrPrefix: "cubrid: invalid timeout",
+		},
+		{
+			name:          "password value in the autocommit option",
+			dsn:           "cubrid://dba@localhost:33000/testdb?autocommit=s3cr3t-pass",
 			secret:        "s3cr3t-pass",
 			wantErrPrefix: "cubrid: invalid autocommit",
 		},
@@ -201,5 +225,18 @@ func TestParseDSN_InvalidAutocommitKeepsErrSyntax(t *testing.T) {
 	}
 	if !errors.Is(err, strconv.ErrSyntax) {
 		t.Fatalf("parseDSN error %q does not wrap strconv.ErrSyntax", err)
+	}
+}
+
+func TestParseDSN_InvalidTimeoutMessage(t *testing.T) {
+	_, err := parseDSN("cubrid://dba@localhost:33000/testdb?timeout=30sec")
+	if err == nil {
+		t.Fatal("parseDSN error = nil, want invalid timeout error")
+	}
+	if got, want := err.Error(), "cubrid: invalid timeout: not a duration such as 30s"; got != want {
+		t.Fatalf("parseDSN error = %q, want %q", got, want)
+	}
+	if errors.Unwrap(err) != nil {
+		t.Fatalf("parseDSN error %q wraps %v, which quotes the value", err, errors.Unwrap(err))
 	}
 }
