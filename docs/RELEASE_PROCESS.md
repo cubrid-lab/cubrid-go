@@ -97,7 +97,8 @@ the note. See [RELEASE_NOTES_QUALITY.md](RELEASE_NOTES_QUALITY.md).
 - `sync-release-notes.yml` runs only **after** the merge, on `main`, and fails
   if any note contains `github.com/cubrid-labs/`. The PR check does not catch
   this. In the note, name the old module path without the `github.com/`
-  prefix, or link to the CHANGELOG upgrade notes.
+  prefix, or link to the upgrade notes of the release note that
+  introduced the move (`docs/releases/v0.3.0.md#upgrade-notes`).
 - Date the note's heading (`## vX.Y.Z (YYYY-MM-DD)`) with the planned tag
   date. If the tag slips to another day, correct the date in a follow-up
   `docs:` PR; after it merges, `sync-release-notes.yml` updates the existing
@@ -151,7 +152,7 @@ In the first Release PR the maintainer must:
 4. Decide whether to add the missing `## [0.2.0]` and `## [0.2.1]` sections:
    those releases are documented only in `docs/releases/v0.2.0.md` and
    `docs/releases/v0.2.1.md`, so the CHANGELOG jumps from 0.1.0 to the new
-   version.
+   version. (For v0.3.0 they were added.)
 
 Do not merge a Release PR that shows the same change twice or leaves the old
 `[Unreleased]` section below a released version.

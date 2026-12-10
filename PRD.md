@@ -3,7 +3,7 @@
 ## 1. Overview
 
 **Project**: cubrid-go
-**Current Version**: 0.1.0
+**Current Version**: 0.3.0
 **Status**: Working (beta)
 **Repository**: [github.com/cubrid-lab/cubrid-go](https://github.com/cubrid-lab/cubrid-go)
 **License**: MIT
