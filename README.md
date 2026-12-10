@@ -243,7 +243,7 @@ Measure under production-like load and adjust from there. If requests begin queu
 |:--------|:-------|:------|
 | Pure TCP (no shared library) | ✅ | No CGO; the driver module requires only the standard library |
 | `database/sql` driver | ✅ | Full interface |
-| Parameterized queries (`?`) | ✅ | Prepared statements bind values; direct queries interpolate client-side ([details](docs/API_REFERENCE.md#parameter-binding)) |
+| Parameterized queries (`?`) | ✅ | Values are bound, never interpolated ([details](docs/API_REFERENCE.md#parameter-binding)) |
 | Transactions (`Begin/Commit/Rollback`) | ✅ | |
 | GORM dialector | ✅ | Models, migrations, CRUD; separate module `github.com/cubrid-lab/cubrid-go/dialector` |
 | GORM AutoMigrate | ✅ | Create tables, add columns |
@@ -260,47 +260,23 @@ Measure under production-like load and adjust from there. If requests begin queu
 
 ### Go → CUBRID (Parameters)
 
-A prepared statement (`db.Prepare`, `tx.Prepare`) sends its arguments as bound
-values next to the SQL, so none of the escaping below applies to it; see
-[Parameter Binding](docs/API_REFERENCE.md#parameter-binding) for the bound
-types. A direct `db.Query`/`db.Exec` with arguments interpolates them as
-literals:
+Arguments are sent as bound values next to the SQL, for prepared statements
+and for direct `db.Query`/`db.Exec` calls alike; the SQL text is never
+rewritten, so quotes, backslashes and the server's `no_backslash_escapes`
+setting do not affect them. A value the driver cannot bind is an error; it is
+never interpolated instead.
 
-| Go Type | CUBRID Literal | Example |
-|:--------|:---------------|:--------|
+| Go Type | Bound as | Notes |
+|:--------|:---------|:------|
 | `nil` | `NULL` | |
-| `bool` | `0` / `1` | CUBRID has no BOOLEAN |
-| `int64` | Integer | `42` |
-| `float64` | Float | `3.14` |
-| `string` | `'escaped'` | Escaped per the connection's negotiated `no_backslash_escapes` mode (see below) |
-| `[]byte` | `X'cafe'` | Hex-encoded |
-| `time.Time` | `DATETIME'...'` | Millisecond precision |
+| `bool` | `SMALLINT` 1 / 0 | CUBRID has no BOOLEAN |
+| `int64` | `BIGINT` | |
+| `float64` | `DOUBLE` | NaN and infinities are rejected (`*cubrid.ProgrammingError`) |
+| `string` | `STRING` | Stored as given; for exact decimals pass a string such as `"123.4500"` |
+| `[]byte` | `BIT VARYING` | An empty slice stores `X''` |
+| `time.Time` | `DATETIME` | UTC, millisecond precision, years 1–9999 |
 
-#### String escaping and `no_backslash_escapes`
-
-Float parameters must be finite. NaN and infinities return a client-side
-`*cubrid.ProgrammingError` rather than producing a SQL literal.
-
-String arguments of a direct query are interpolated as SQL string literals,
-so they must be escaped according to the server's `no_backslash_escapes`
-system parameter. The driver negotiates this once per physical connection (on
-the first direct query with arguments) by probing with
-`SELECT CHAR_LENGTH('\\')` and caches the result:
-
-- **`no_backslash_escapes=yes`** (the CUBRID default): a backslash is an
-  ordinary character; only the single quote is doubled (`'` → `''`).
-- **`no_backslash_escapes=no`**: backslash-escape processing is active, so the
-  backslash is doubled and CR/LF are backslash-escaped in addition to doubling
-  the single quote.
-
-If the mode cannot be determined, the driver returns an error rather than
-guessing, because an incorrect mode would silently corrupt string data.
-
-> **Binary data**: an interpolated `string` argument containing a NUL
-> (`0x00`) or Ctrl-Z (`0x1A`) byte is rejected — CUBRID cannot represent these
-> safely inside a string literal. Pass such values as a `[]byte` parameter
-> (encoded as `X'..'`), or use a prepared statement, which binds the string
-> as is.
+See [Parameter Binding](docs/API_REFERENCE.md#parameter-binding) for details.
 
 ### CUBRID → Go (Results)
 

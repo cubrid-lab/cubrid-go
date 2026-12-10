@@ -355,30 +355,37 @@ db.Query("SELECT * FROM t WHERE col1 = ? AND col2 = ?", val1, val2)
 
 ### How It Works
 
-How the values reach the server depends on how the statement is run.
+Arguments are always sent **bound**, next to the SQL, never inside it; the SQL
+text is never rewritten.
 
-**Prepared statements** (`db.Prepare`, `tx.Prepare`, `conn.PrepareContext`)
-send their values **bound**, next to the SQL, never inside it. `Prepare` sends
-`PREPARE` (FC=2) once; every `Exec` and `Query` sends `EXECUTE` (FC=3) on that
-same server handle with the arguments as typed values, so the statement is
-compiled once and the SQL text is never rewritten. Quotes, backslashes and NUL
-bytes in a string need no escaping, and the server's `no_backslash_escapes`
-setting does not matter.
+- **Prepared statements** (`db.Prepare`, `tx.Prepare`, `conn.PrepareContext`):
+  `Prepare` sends `PREPARE` (FC=2) once; every `Exec` and `Query` sends
+  `EXECUTE` (FC=3) on that same server handle with the arguments as typed
+  values, so the statement is compiled once.
+- **Direct queries with arguments** (`db.Query`, `db.Exec`, `tx.Exec` and the
+  like, without `Prepare`): the SQL is prepared as a handle of its own,
+  executed once with the bound values, and the handle is released (by `Exec`
+  at once, by `Rows.Close` for a query). That is two round trips plus the
+  release, where interpolation used one `PREPARE_AND_EXECUTE` (FC=41), which
+  cannot carry bound values. To run the same SQL many times, prepare it.
+- **Without arguments**, a direct query is sent as is with
+  `PREPARE_AND_EXECUTE`.
 
-**Direct queries with arguments** (`db.Query`, `db.Exec`, `tx.Exec` and the
-like, called with arguments and without `Prepare`) still interpolate the
-arguments **client-side** into the SQL text, escaped for the connection's
-negotiated `no_backslash_escapes` mode, and send it with
-`PREPARE_AND_EXECUTE` (FC=41), which cannot carry bound values. Moving them to
-bound values is tracked in [#142](https://github.com/cubrid-lab/cubrid-go/issues/142).
-Until then, prepare a statement to get bound values.
+Quotes, backslashes, NUL and Ctrl-Z bytes in a string need no escaping, and
+the server's `no_backslash_escapes` setting does not change a bound value.
+
+If a value cannot be bound, the call fails; the driver never falls back to
+interpolating it into the SQL. A value without a verified encoding (below) is
+rejected before anything is sent. A wrong argument count is rejected before
+the statement runs: for a prepared statement before anything is sent, for a
+direct call after `PREPARE` (whose handle is released) and before `EXECUTE`.
+A value the server cannot convert to the column type is refused by the server
+and nothing is stored.
 
 > **Security Note**: Always pass user input as `?` arguments; never
-> concatenate it into SQL. Bound values cannot change the SQL. Interpolated
-> values are escaped by the driver (single quotes doubled; backslashes and
-> CR/LF escaped as well when the server processes backslash escapes).
+> concatenate it into SQL. Bound values cannot change the SQL.
 
-### Bound Value Types (prepared statements)
+### Bound Value Types
 
 | Go type | Sent as | Notes |
 |:--------|:--------|:------|
@@ -417,19 +424,14 @@ when preparing; otherwise the call fails before anything is sent.
   execution a handle of its own, so the open rows keep reading their own
   result.
 
-### Interpolated Value Types (direct queries)
+### `InterpolateArgs` and `FormatValue`
 
-| Go Type | CUBRID Literal | Example |
-|:--------|:---------------|:--------|
-| `nil` | `NULL` | `NULL` |
-| `bool` | `0` or `1` | `true` → `1` |
-| `int64` | Integer literal | `42` → `42` |
-| `float64` | Float literal | `3.14` → `3.14` |
-| `string` | Escaped string | `"O'Brien"` → `'O''Brien'` |
-| `[]byte` | Hex literal | `[]byte{0xCA, 0xFE}` → `X'cafe'` |
-| `time.Time` | DATETIME literal | → `DATETIME'2024-01-15 09:30:00.000'` |
-
-Unsupported types return an error: `cubrid: unsupported value type <T>`.
+The exported `InterpolateArgs` and `FormatValue` still format values as SQL
+literals, for logs and debugging (the GORM dialector's `Explain` uses them).
+They escape strings for the CUBRID default `no_backslash_escapes=yes` (single
+quotes doubled), reject NaN, infinities and strings containing NUL or Ctrl-Z,
+and are never used to execute SQL. Their output is not safe to execute
+against a server with `no_backslash_escapes=no`.
 
 ---
 
@@ -437,8 +439,8 @@ Unsupported types return an error: `cubrid: unsupported value type <T>`.
 
 ### Go → CUBRID SQL Literals
 
-Used for the arguments of direct queries (see [Parameter Binding](#parameter-binding);
-prepared statements bind values instead):
+Produced by `InterpolateArgs` and `FormatValue` for logging (the driver binds
+arguments instead; see [Parameter Binding](#parameter-binding)):
 
 | Go Type | CUBRID SQL | Notes |
 |:--------|:-----------|:------|
@@ -658,4 +660,4 @@ All messages use big-endian byte order. Framed responses follow this structure:
 | 8 | `FETCH` | Fetch rows from a cursor |
 | 15 | `GET_DB_VERSION` | Get server version (used for Ping) |
 | 31 | `CON_CLOSE` | Close the connection |
-| 41 | `PREPARE_AND_EXECUTE` | Prepare + execute in one round-trip; cannot carry bound values |
+| 41 | `PREPARE_AND_EXECUTE` | Prepare + execute in one round-trip; used only without arguments, as it cannot carry bound values |

@@ -11,8 +11,9 @@ import (
 
 // stringEscapeMode selects how string parameters are escaped when they are
 // interpolated into SQL literal text. CUBRID's escaping rules depend on the
-// server system parameter no_backslash_escapes, so the correct mode must be
-// negotiated per connection (see conn.ensureStringEscapeModeLocked).
+// server system parameter no_backslash_escapes. The driver itself never runs
+// interpolated SQL (it binds values; see addBindValue); only the exported
+// InterpolateArgs and FormatValue use this, in literal-backslash mode.
 type stringEscapeMode int
 
 const (
@@ -31,17 +32,16 @@ const (
 )
 
 // InterpolateArgs replaces `?` placeholders with formatted argument literals
-// using literal-backslash (ANSI-SQL) escaping, the CUBRID default. It is kept
-// for callers without a connection that need debug or log output rather than
-// executed SQL. Actual query execution escapes strings for the connection's
-// negotiated no_backslash_escapes mode.
+// using literal-backslash (ANSI-SQL) escaping, the CUBRID default. It is for
+// debug or log output (the GORM dialector's Explain uses it), not for
+// executing SQL: the result is wrong for a server with
+// no_backslash_escapes=no, and the driver itself binds values instead.
 func InterpolateArgs(sql string, args []driver.Value) (string, error) {
 	return interpolateArgsWithMode(sql, args, stringEscapeModeLiteralBackslash)
 }
 
-// interpolateArgsWithMode is InterpolateArgs with an explicit escaping mode.
-// The mode must be a concrete (non-unknown) value; execution call sites resolve
-// it from the connection's negotiated no_backslash_escapes setting.
+// interpolateArgsWithMode is InterpolateArgs with an explicit escaping mode,
+// which must be a concrete (non-unknown) value.
 func interpolateArgsWithMode(sql string, args []driver.Value, mode stringEscapeMode) (string, error) {
 	placeholders := findBindPlaceholders(sql)
 	if len(placeholders) != len(args) {
@@ -124,8 +124,8 @@ func findBindPlaceholders(sql string) []int {
 }
 
 // FormatValue converts a driver.Value to a CUBRID SQL literal string using
-// literal-backslash (ANSI-SQL) escaping, the CUBRID default. Kept for callers
-// without a connection that need debug or log output.
+// literal-backslash (ANSI-SQL) escaping, the CUBRID default. Like
+// InterpolateArgs, it is for debug or log output, not for executing SQL.
 func FormatValue(v driver.Value) (string, error) {
 	return formatValueWithMode(v, stringEscapeModeLiteralBackslash)
 }
