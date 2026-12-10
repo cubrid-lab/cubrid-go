@@ -9,7 +9,7 @@
 - **Native CAS driver.** `cubrid-go` is a pure-Go CUBRID CAS driver behind `database/sql`. CUBRID server behavior, verified against a live server, is the correctness oracle.
 - **Standard-library-only core (goal).** The root module should depend only on the Go standard library. Separating GORM from it is tracked in [#112](https://github.com/cubrid-lab/cubrid-go/issues/112); it is a goal, not yet the current state.
 - **Separate GORM ownership.** [`gorm-cubrid`](https://github.com/cubrid-lab/gorm-cubrid) is the intended owner of GORM support. The existing `dialector` package stays until a reviewed, non-breaking transition is agreed.
-- **Verified compatibility.** A CUBRID version or feature is described as supported only with live-server evidence for it. Passing a single-version CI run is not evidence for other versions ([#63](https://github.com/cubrid-lab/cubrid-go/issues/63)).
+- **Verified compatibility.** A CUBRID version or feature is described as supported only with live-server evidence for it. A passing CI run on one server version is not evidence for other versions ([#63](https://github.com/cubrid-lab/cubrid-go/issues/63)).
 - **Incremental 0.x releases.** Fixes and features ship as 0.x releases behind the release gate. There is no 1.0 target, no API freeze and no performance-parity commitment. Exported symbols and the module path are preserved; any unavoidable change goes through [`docs/RELEASE_POLICY.md`](docs/RELEASE_POLICY.md) with migration notes.
 
 Each item below is tied to an existing issue. An item is done when its issue's acceptance evidence exists, not when a version number is reached.
@@ -26,6 +26,8 @@ Each item below is tied to an existing issue. An item is done when its issue's a
 | Plan real-CUBRID and JDBC semantic verification | [#72](https://github.com/cubrid-lab/cubrid-go/issues/72) |
 
 ### 2. Wire correctness and error fidelity
+
+Open correctness PRs (#103, #123, #131, #132) are reviewed first; their issues stay open until the fix is verified.
 
 | Item | Issue |
 | --- | --- |
@@ -49,7 +51,7 @@ Each item below is tied to an existing issue. An item is done when its issue's a
 
 | Item | Issue |
 | --- | --- |
-| Narrow the public API and split the GORM dialector out of the root module, without breaking exported symbols | [#112](https://github.com/cubrid-lab/cubrid-go/issues/112) |
+| Separate the GORM dialector from the root module; narrow the public API only through deprecation and a reviewed migration, without silently breaking exported symbols | [#112](https://github.com/cubrid-lab/cubrid-go/issues/112) |
 | Verify current Go module imports and the legacy-path migration | [#71](https://github.com/cubrid-lab/cubrid-go/issues/71) |
 
 This track can proceed independently of tracks 2 and 3 once compatibility has been reviewed.
@@ -69,9 +71,9 @@ This track can proceed independently of tracks 2 and 3 once compatibility has be
 | Item | Issue |
 | --- | --- |
 | Driver architecture around `database/sql` contracts ([`docs/GO_NATIVE_DRIVER_DESIGN.md`](docs/GO_NATIVE_DRIVER_DESIGN.md)) | [#60](https://github.com/cubrid-lab/cubrid-go/issues/60) |
-| Driver interfaces and ownership; CAS recovery and no-replay; value mapping | [#68](https://github.com/cubrid-lab/cubrid-go/issues/68), [#69](https://github.com/cubrid-lab/cubrid-go/issues/69), [#70](https://github.com/cubrid-lab/cubrid-go/issues/70) |
+| Driver interfaces and ownership; CAS recovery and no-replay | [#68](https://github.com/cubrid-lab/cubrid-go/issues/68), [#69](https://github.com/cubrid-lab/cubrid-go/issues/69) |
 
 ## Compatibility
 
 - Go: the module declares `go 1.21`; CI currently tests 1.21 and 1.22.
-- CUBRID: the advertised range is 10.2 to 11.4. CI does not yet verify all of it; what is actually verified is stated in the release notes and tracked in #76 and #63.
+- CUBRID: the previously advertised range 10.2 to 11.4 is not verified as a whole. What was verified for a release is stated in its release notes (for example [`docs/releases/v0.3.0.md`](docs/releases/v0.3.0.md)); ordinary CI coverage is tracked in [#76](https://github.com/cubrid-lab/cubrid-go/issues/76) and release-level coverage in [#63](https://github.com/cubrid-lab/cubrid-go/issues/63).
