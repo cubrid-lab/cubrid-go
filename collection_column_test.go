@@ -123,6 +123,8 @@ func TestCollectionColumnsIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SELECT: %v", err)
 	}
+	// Closes the rows if an assertion fails, so closing conn does not wait.
+	defer rs.Close()
 	types, err := rs.ColumnTypes()
 	if err != nil {
 		t.Fatalf("ColumnTypes: %v", err)
