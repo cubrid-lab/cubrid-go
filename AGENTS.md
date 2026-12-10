@@ -80,7 +80,7 @@ AI summaries.
 
 ## Validation
 - `go test ./...`
-- `cd dialector && go vet ./... && go test ./...` (the GORM dialector is a separate module that `./...` does not include)
+- `(cd dialector && go vet ./... && go test ./...)` (the GORM dialector is a separate module that `./...` does not include)
 - `make vet`
 - `make test-cov`
 
