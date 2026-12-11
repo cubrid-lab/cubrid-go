@@ -85,8 +85,13 @@ func main() {
 
     for rows.Next() {
         var name, nation string
-        rows.Scan(&name, &nation)
+        if err := rows.Scan(&name, &nation); err != nil {
+            log.Fatal(err)
+        }
         fmt.Printf("%s (%s)\n", name, nation)
+    }
+    if err := rows.Err(); err != nil {
+        log.Fatal(err)
     }
 }
 ```
