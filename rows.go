@@ -1,10 +1,12 @@
 package cubrid
 
 import (
+	"context"
 	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
+	"time"
 )
 
 // rows implements driver.Rows and iterates over a CUBRID result set.
@@ -35,6 +37,9 @@ type rows struct {
 	// while they may still FETCH. It is counted in stmt.openRows and cleared
 	// by detachStmt.
 	stmt *stmt
+	// ctx is the context the query ran with. database/sql keeps watching it
+	// for the life of the rows, so each FETCH honors it too.
+	ctx context.Context
 }
 
 // Columns returns the column names.
@@ -147,17 +152,60 @@ func (r *rows) markExhausted() {
 // which replaces the socket, the CAS_INFO and the session generation, and
 // another request must not be sent before this reply has been read. A
 // malformed reply retires the connection under the same lock.
+//
+// Rows.Next has no context, but database/sql closes the rows when the
+// query's context ends, and it cannot do so while Next waits. So FETCH is
+// bounded by the query's context: if it has already ended, nothing is sent;
+// if it ends while the reply is outstanding, fetch returns its error. FETCH
+// is also bounded by the DSN timeout, so rows from a query without a
+// deadline cannot wait forever on a CAS that stopped answering. Either way
+// the reply may still arrive, so roundTrip retires the connection.
 func (r *rows) fetch() (*FetchResult, error) {
-	r.conn.mu.Lock()
-	defer r.conn.mu.Unlock()
-	fetchReq := WriteFetch(r.queryHandle, r.fetchedCount, r.fetchSize, r.conn.casInfo)
-	resp, err := r.conn.sendAndRecvHandle(r.generation, fetchReq)
+	c := r.conn
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ctx := r.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reqCtx := ctx
+	if c.timeout > 0 {
+		var cancel context.CancelFunc
+		reqCtx, cancel = context.WithTimeout(ctx, c.timeout)
+		defer cancel()
+	}
+	if err := c.applyContextDeadline(reqCtx); err != nil {
+		return nil, err
+	}
+	defer c.endRequest()
+	stopWatch := c.watchContextCancel(reqCtx)
+	defer stopWatch()
+
+	fetchReq := WriteFetch(r.queryHandle, r.fetchedCount, r.fetchSize, c.casInfo)
+	resp, err := c.sendAndRecvHandle(r.generation, fetchReq)
 	if err != nil {
+		// The socket deadline can fire just before the context reports
+		// that its deadline has passed, so check the time as well.
+		ended := func(ctx context.Context) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if d, ok := ctx.Deadline(); ok && !time.Now().Before(d) {
+				return context.DeadlineExceeded
+			}
+			return nil
+		}
+		if ctxErr := ended(ctx); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if ended(reqCtx) != nil {
+			return nil, fmt.Errorf("cubrid: no FETCH reply within the DSN timeout (%v): %w", c.timeout, err)
+		}
 		return nil, err
 	}
 	res, err := ParseFetch(resp, r.columns, r.stmtType)
 	if err != nil {
-		return nil, r.conn.replyErr(err)
+		return nil, c.replyErr(err)
 	}
 	return res, nil
 }

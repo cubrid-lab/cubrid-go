@@ -78,8 +78,9 @@ the reply. Every path that can send a request or reconnect holds it:
 | `conn.Ping` | yes | yes | yes |
 | `conn.PrepareContext`, `stmt.ExecContext`, `stmt.QueryContext` (including the escaping-mode probe, `LAST_INSERT_ID()` lookup and handle cleanup inside them) | yes | yes | yes |
 | `conn.Prepare`, `stmt.Exec`, `stmt.Query` (context-free forms, which `database/sql` does not call), `conn.ServerVersion`, `stmt.Close` | yes | yes | no |
-| `rows.Next` (when it fetches more rows), `rows.Close` (when the rows own their handle), and either of them when it sends a closed statement's deferred `CLOSE_REQ` | yes | yes | no |
-| `tx.Commit`, `tx.Rollback` | yes | yes | no |
+| `rows.Next` (when it fetches more rows) | yes | yes | yes (the query's context, and the DSN `timeout`) |
+| `rows.Close` (when the rows own their handle), and `rows.Next` or `rows.Close` when it sends a closed statement's deferred `CLOSE_REQ` | yes | yes | no |
+| `tx.Commit`, `tx.Rollback` | yes | yes | no (`END_TRAN` is bounded by the DSN `timeout`) |
 | `conn.Begin`, `conn.BeginTx` | no (nothing is sent) | yes (`BeginTx` rejects unsupported options before it takes the lock) | no |
 | `conn.IsValid` (`driver.Validator`; reads `closed` so `database/sql` drops a retired connection instead of pooling it) | no (nothing is sent) | yes | no |
 | `conn.Close` | no | yes | no |
@@ -165,13 +166,26 @@ expect:
   cleanup that follows (releasing a `PREPARE_AND_EXECUTE` handle, the
   `LAST_INSERT_ID()` lookup), the connection is retired so the handle is not
   left on a pooled session, and a failed lookup is reported by
-  `Result.LastInsertId` rather than by `Exec`. Fetching more rows (`Rows.Next`), `Commit` and `Rollback` take no
-  context and have no deadline of their own: the `timeout` DSN
-  option bounds only a reconnect handshake and the `CHECK_CAS` probe before
-  them. A CAS that stops answering mid-request can block them, holding their
-  connection, and canceling the context passed to `database/sql` does not
-  interrupt them. Tracked by
-  [#87](https://github.com/cubrid-lab/cubrid-go/issues/87).
+  `Result.LastInsertId` rather than by `Exec`.
+- Fetching more rows (`Rows.Next` when its buffered rows run out) honors the
+  context the query ran with, which `database/sql` keeps watching for the
+  life of the rows: if the context has already ended, no `FETCH` is sent and
+  `Next` returns the context's error; if it ends while the `FETCH` reply is
+  outstanding, `Next` returns the context's error and the connection is
+  retired. Each `FETCH` is also bounded by the DSN `timeout` (default `30s`):
+  without a reply in time, `Next` returns an error that names the timeout
+  and the connection is retired. Rows from a query without a deadline
+  therefore cannot hold their connection forever.
+- `Commit` and `Rollback` take no context, and `database/sql` also calls
+  `Rollback` on its own goroutine when the transaction's context ends. Their
+  `END_TRAN` request is bounded by the DSN `timeout`. If the reply does not
+  arrive in time (or arrives cut short), whether the transaction committed
+  is unknown: the call returns an `*OperationalError` that says the outcome
+  is unknown, never success and never `driver.ErrBadConn`, and the
+  connection is retired. Check the data before you retry a transaction
+  after such an error. A `timeout` of `0` leaves `FETCH` (without a context
+  deadline) and `END_TRAN` unbounded. Closing rows that own their handle
+  (`CLOSE_REQ`) is not bounded yet.
 - A statement closed while rows from it are open keeps its server handle,
   one of the CAS's limited query entries, until those rows are closed or
   have read their last row. `database/sql` closes its `Rows` when they are

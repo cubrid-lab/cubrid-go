@@ -214,7 +214,7 @@ func (s *stmt) Query(args []driver.Value) (driver.Rows, error) {
 // ctx: canceling ctx, or reaching its deadline, while the reply is
 // outstanding returns ctx's error, and the interrupted connection is retired
 // (IsValid reports false), as for conn.QueryContext. Fetching further rows
-// from the returned rows does not watch ctx.
+// from the returned rows honors ctx as well (see rows.fetch).
 func (s *stmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
 	s.conn.mu.Lock()
 	defer s.conn.mu.Unlock()
@@ -303,6 +303,7 @@ func (s *stmt) queryLocked(ctx context.Context, args []driver.Value) (driver.Row
 
 	r := &rows{
 		conn:         s.conn,
+		ctx:          ctx,
 		generation:   gen,
 		queryHandle:  qh,
 		columns:      columns,
