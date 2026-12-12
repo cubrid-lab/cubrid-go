@@ -4,14 +4,16 @@ import (
 	"context"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 )
 
 var _ driver.StmtExecContext = (*stmt)(nil)
 var _ driver.StmtQueryContext = (*stmt)(nil)
 
 // stmt is a server-side prepared statement obtained via conn.Prepare().
-// It holds the query handle returned by FC=2 (PREPARE) and reuses it
-// across multiple Exec / Query calls via FC=3 (EXECUTE).
+// It holds the query handle returned by FC=2 (PREPARE) and reuses it across
+// Exec and Query calls via FC=3 (EXECUTE), with the arguments bound as typed
+// values next to the SQL, so the statement is compiled once.
 type stmt struct {
 	conn        *conn
 	query       string // original SQL (kept for Explain / debugging)
@@ -27,9 +29,10 @@ type stmt struct {
 	// queryHandle. While it is positive, Close defers CLOSE_REQ to the last
 	// of those rows to close, and Exec and Query do not EXECUTE queryHandle
 	// again, because the CAS would replace the cursor those rows fetch from
-	// with the new result; they use PREPARE_AND_EXECUTE, which gives the new
-	// execution its own handle (#86). closed, queryHandle and openRows are
-	// guarded by conn.mu.
+	// with the new result; they give the new execution its own handle
+	// instead (#86): PREPARE_AND_EXECUTE without arguments, or PREPARE and
+	// EXECUTE with them. closed, queryHandle, generation, stmtType,
+	// bindCount, columns and openRows are guarded by conn.mu.
 	openRows int
 }
 
@@ -65,27 +68,16 @@ func (s *stmt) releaseHandleLocked() {
 	}
 }
 
-// sqlForExecLocked returns the statement's SQL with args interpolated, or
-// the SQL as prepared when there are none. The caller holds conn.mu.
-func (s *stmt) sqlForExecLocked(args []driver.Value) (string, error) {
-	if len(args) == 0 {
-		return s.query, nil
-	}
-	if err := s.conn.ensureStringEscapeModeLocked(); err != nil {
-		return "", err
-	}
-	return interpolateArgsWithMode(s.query, args, s.conn.stringEscapeMode)
-}
-
 // NumInput returns the number of ? placeholders the server found during Prepare.
 // database/sql uses this to validate argument counts before calling Exec/Query.
-func (s *stmt) NumInput() int { return s.bindCount }
+func (s *stmt) NumInput() int {
+	s.conn.mu.Lock()
+	defer s.conn.mu.Unlock()
+	return s.bindCount
+}
 
-// Exec executes a non-SELECT (or any) statement with the given arguments.
-// When args are present, parameters are interpolated into the SQL and the
-// statement is re-executed via PrepareAndExecute (FC=41), matching pycubrid's
-// client-side interpolation approach. CUBRID's CAS protocol does not reliably
-// support server-side bind parameters for all drivers.
+// Exec executes the statement with the given arguments, bound as typed
+// values on the prepared handle (EXECUTE, FC=3); the SQL is never rewritten.
 func (s *stmt) Exec(args []driver.Value) (driver.Result, error) {
 	s.conn.mu.Lock()
 	defer s.conn.mu.Unlock()
@@ -128,51 +120,38 @@ func (s *stmt) ExecContext(ctx context.Context, args []driver.NamedValue) (drive
 // execLocked runs Exec. The caller holds conn.mu. If the main request fails
 // while ctx is done, it returns ctx's error; once the reply has arrived, the
 // request completed and its result is returned even if ctx ended meanwhile,
-// and the FC=41 handle is still closed.
+// and a handle opened for this execution alone is still closed.
 func (s *stmt) execLocked(ctx context.Context, args []driver.Value) (driver.Result, error) {
-	var res *ExecuteResult
-	var paeRes *PrepareAndExecuteResult
+	var resultInfos []ResultInfo
 
-	if len(args) > 0 || s.openRows > 0 {
-		// Client-side interpolation: embed args into SQL, use FC=41. Without
-		// args, FC=41 is used while rows still fetch with the prepared
-		// handle, because executing that handle again would replace their
-		// server cursor (see openRows).
-		interpolatedSQL, err := s.sqlForExecLocked(args)
+	switch {
+	case s.openRows > 0 && len(args) == 0:
+		// Rows still fetch with the prepared handle, and executing it
+		// again would replace their server cursor (see openRows), so this
+		// execution gets its own handle from PREPARE_AND_EXECUTE.
+		paeRes, err := s.conn.execSQL(s.query)
 		if err != nil {
-			return nil, err
+			return nil, ctxErrOr(ctx, err)
 		}
-		paeRes, err = s.conn.execSQL(interpolatedSQL)
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return nil, ctxErr
-			}
-			return nil, err
-		}
-		// FC=41 allocates a server-side query handle; close it immediately
-		// to avoid exhausting the CAS query-entry pool (default limit: 100).
 		if paeRes.QueryHandle > 0 {
 			s.conn.closeQueryHandle(paeRes.QueryHandle, s.conn.generation)
 		}
-	} else {
-		// No args: use the prepared handle via FC=3.
-		req := WriteExecute(s.queryHandle, s.stmtType, nil, s.conn.autoCommit, s.conn.casInfo)
-		resp, err := s.conn.sendAndRecvHandle(s.generation, req)
-		if errors.Is(err, errStaleHandle) {
-			// The handle was prepared on an earlier physical session and
-			// nothing was sent; database/sql re-prepares on a fresh conn.
-			return nil, driver.ErrBadConn
-		}
+		resultInfos = paeRes.ResultInfos
+	case s.openRows > 0:
+		// As above, but PREPARE_AND_EXECUTE cannot carry bound values, so
+		// the statement is prepared again as a handle of its own.
+		h, res, err := s.conn.prepareAndExecuteBoundLocked(s.query, args)
 		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return nil, ctxErr
-			}
-			return nil, err
+			return nil, ctxErrOr(ctx, err)
 		}
-		res, err = ParseExecute(resp, s.columns, s.stmtType, s.conn.protoVer)
+		s.conn.closeQueryHandle(h.handle, h.generation)
+		resultInfos = res.ResultInfos
+	default:
+		res, err := s.executeLocked(args)
 		if err != nil {
-			return nil, s.conn.replyErr(err)
+			return nil, ctxErrOr(ctx, err)
 		}
+		resultInfos = res.ResultInfos
 	}
 
 	// Retrieve last insert ID for INSERT statements.
@@ -183,23 +162,182 @@ func (s *stmt) execLocked(ctx context.Context, args []driver.Value) (driver.Resu
 	}
 
 	var affected int64
-	if paeRes != nil {
-		for _, info := range paeRes.ResultInfos {
-			affected += int64(info.ResultCount)
-		}
-	} else if res != nil {
-		for _, info := range res.ResultInfos {
-			affected += int64(info.ResultCount)
-		}
+	for _, info := range resultInfos {
+		affected += int64(info.ResultCount)
 	}
 
 	return &result{lastInsertID: lastID, lastInsertIDErr: lastIDErr, rowsAffected: affected}, nil
 }
 
-// Query executes the statement and returns the result rows.
-// When args are present, parameters are interpolated into the SQL and the
-// statement is re-executed via PrepareAndExecute (FC=41), matching pycubrid's
-// client-side interpolation approach.
+// ctxErrOr returns ctx's error if ctx is done, else err: a request that
+// failed while ctx was ending reports the cancellation or deadline.
+func ctxErrOr(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	return err
+}
+
+// checkArgCount rejects an argument count that differs from the statement's
+// placeholder count before anything is sent. database/sql checks NumInput
+// itself; this covers callers that use the driver.Stmt directly.
+func checkArgCount(want, got int) error {
+	if want != got {
+		return &ProgrammingError{CubridError{Code: -1,
+			Message: fmt.Sprintf("statement has %d parameter placeholders but %d arguments were given", want, got)}}
+	}
+	return nil
+}
+
+// executeLocked runs the statement's prepared handle with args bound
+// (EXECUTE, FC=3) and returns the parsed reply. The caller holds conn.mu and
+// has checked that no rows fetch with the handle (openRows == 0).
+//
+// The arguments are encoded, and their count checked, before anything is
+// sent. Two kinds of stale handle are handled, and only where the statement
+// is known not to have run:
+//
+//   - The handle belongs to an earlier physical session: the connection
+//     reconnected since PREPARE. This is detected before EXECUTE is sent
+//     (errStaleHandle), so the old handle number, which may name another
+//     statement on the new session, is never sent, and driver.ErrBadConn
+//     lets database/sql prepare the statement again on a connection.
+//   - The CAS answers CAS_ER_STMT_POOLING: its plan for the handle is no
+//     longer valid (the table was altered or recreated, or an earlier
+//     execution failed to convert a bound value). The CAS reports this before
+//     or instead of running the statement (cas_execute.c ux_execute and
+//     set_host_variables), so the statement is prepared again on this session
+//     and executed once more, as the official JDBC driver does on this error.
+//
+// Any other failure is returned as is and never repeated. If preparing again
+// failed (for example because the table was dropped), the statement has no
+// handle, and the next execution prepares it before anything else.
+func (s *stmt) executeLocked(args []driver.Value) (*ExecuteResult, error) {
+	binds, err := encodeBindArgs(args)
+	if err != nil {
+		return nil, err
+	}
+	if s.queryHandle == 0 {
+		if err := s.reprepareLocked(); err != nil {
+			return nil, err
+		}
+	}
+	if err := checkArgCount(s.bindCount, len(args)); err != nil {
+		return nil, err
+	}
+	for retried := false; ; retried = true {
+		req := writeExecute(s.queryHandle, s.stmtType, binds, s.conn.autoCommit, s.conn.casInfo)
+		resp, err := s.conn.sendAndRecvHandle(s.generation, req)
+		if errors.Is(err, errStaleHandle) {
+			return nil, driver.ErrBadConn
+		}
+		if err != nil {
+			return nil, err
+		}
+		if isStmtPoolingReply(resp) && !retried {
+			if err := s.reprepareLocked(); err != nil {
+				return nil, err
+			}
+			if err := checkArgCount(s.bindCount, len(args)); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		res, err := ParseExecute(resp, s.columns, s.stmtType, s.conn.protoVer)
+		if err != nil {
+			return nil, s.conn.replyErr(err)
+		}
+		return res, nil
+	}
+}
+
+// reprepareLocked releases the statement's handle and prepares its SQL
+// again as a new one. The caller holds conn.mu, and no rows fetch with the
+// old handle.
+func (s *stmt) reprepareLocked() error {
+	if s.queryHandle > 0 {
+		s.conn.closeQueryHandle(s.queryHandle, s.generation)
+		s.queryHandle = 0
+	}
+	res, err := s.conn.sendPrepareLocked(s.query)
+	if err != nil {
+		return err
+	}
+	s.queryHandle = res.QueryHandle
+	s.generation = s.conn.generation
+	s.stmtType = res.StatementType
+	s.bindCount = res.BindCount
+	s.columns = res.Columns
+	return nil
+}
+
+// boundHandle is a query handle prepared for one execution and owned by the
+// caller, which must release it (conn.closeQueryHandle) or hand it to rows.
+type boundHandle struct {
+	handle     int
+	generation uint64
+	prepared   *PrepareResult
+}
+
+// prepareAndExecuteBoundLocked prepares query as a new handle and executes
+// it with args bound (PREPARE, then EXECUTE). PREPARE_AND_EXECUTE (FC=41)
+// cannot be used: the CAS hands its EXECUTE part a fixed argument count, so
+// bound values are rejected (CAS_ER_NUM_BIND; see
+// TestBindWireProbeIntegration). The arguments are encoded before anything
+// is sent, and their count is checked against the placeholders the server
+// reports before EXECUTE. If the connection reconnects between PREPARE and
+// EXECUTE, the handle died with its session and nothing was executed, so
+// driver.ErrBadConn is safe. If EXECUTE fails, the handle is released here;
+// on success the caller owns it. The caller holds c.mu.
+func (c *conn) prepareAndExecuteBoundLocked(query string, args []driver.Value) (boundHandle, *ExecuteResult, error) {
+	binds, err := encodeBindArgs(args)
+	if err != nil {
+		return boundHandle{}, nil, err
+	}
+	pr, err := c.sendPrepareLocked(query)
+	if err != nil {
+		return boundHandle{}, nil, err
+	}
+	h := boundHandle{handle: pr.QueryHandle, generation: c.generation, prepared: pr}
+	if err := checkArgCount(pr.BindCount, len(args)); err != nil {
+		c.closeQueryHandle(h.handle, h.generation)
+		return boundHandle{}, nil, err
+	}
+	req := writeExecute(h.handle, pr.StatementType, binds, c.autoCommit, c.casInfo)
+	resp, err := c.sendAndRecvHandle(h.generation, req)
+	if errors.Is(err, errStaleHandle) {
+		return boundHandle{}, nil, driver.ErrBadConn
+	}
+	if err != nil {
+		return boundHandle{}, nil, err
+	}
+	res, err := ParseExecute(resp, pr.Columns, pr.StatementType, c.protoVer)
+	if err != nil {
+		c.closeQueryHandle(h.handle, h.generation)
+		return boundHandle{}, nil, c.replyErr(err)
+	}
+	return h, res, nil
+}
+
+// sendPrepareLocked sends PREPARE (FC=2) for query and returns the new
+// handle's details. The handle belongs to the session current when the call
+// returns, c.generation. PREPARE only compiles the statement; nothing is
+// executed. The caller holds c.mu.
+func (c *conn) sendPrepareLocked(query string) (*PrepareResult, error) {
+	req := WritePrepare(query, c.autoCommit, c.casInfo)
+	resp, err := c.sendAndRecv(req)
+	if err != nil {
+		return nil, err
+	}
+	res, err := ParsePrepare(resp)
+	if err != nil {
+		return nil, c.replyErr(err)
+	}
+	return res, nil
+}
+
+// Query executes the statement with the given arguments, bound as typed
+// values on the prepared handle (EXECUTE, FC=3), and returns the result rows.
 func (s *stmt) Query(args []driver.Value) (driver.Rows, error) {
 	s.conn.mu.Lock()
 	defer s.conn.mu.Unlock()
@@ -251,20 +389,13 @@ func (s *stmt) queryLocked(ctx context.Context, args []driver.Value) (driver.Row
 	var gen uint64
 	var ownsHandle bool
 
-	if len(args) > 0 || s.openRows > 0 {
-		// Client-side interpolation: embed args into SQL, use FC=41. Without
-		// args, FC=41 gives these rows their own handle while earlier rows
-		// still fetch with the prepared one (see openRows).
-		interpolatedSQL, err := s.sqlForExecLocked(args)
+	switch {
+	case s.openRows > 0 && len(args) == 0:
+		// Earlier rows still fetch with the prepared handle (see
+		// openRows): PREPARE_AND_EXECUTE gives these rows their own.
+		paeRes, err := s.conn.execSQL(s.query)
 		if err != nil {
-			return nil, err
-		}
-		paeRes, err := s.conn.execSQL(interpolatedSQL)
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return nil, ctxErr
-			}
-			return nil, err
+			return nil, ctxErrOr(ctx, err)
 		}
 		totalCount = paeRes.TotalTupleCount
 		tupleCount = paeRes.TupleCount
@@ -272,25 +403,24 @@ func (s *stmt) queryLocked(ctx context.Context, args []driver.Value) (driver.Row
 		columns = paeRes.Columns
 		qh = paeRes.QueryHandle
 		gen = s.conn.generation
-		ownsHandle = true // FC=41 creates a new handle
-	} else {
-		// No args: use the prepared handle via FC=3.
-		req := WriteExecute(s.queryHandle, s.stmtType, nil, s.conn.autoCommit, s.conn.casInfo)
-		resp, err := s.conn.sendAndRecvHandle(s.generation, req)
-		if errors.Is(err, errStaleHandle) {
-			// The handle was prepared on an earlier physical session and
-			// nothing was sent; database/sql re-prepares on a fresh conn.
-			return nil, driver.ErrBadConn
-		}
+		ownsHandle = true
+	case s.openRows > 0:
+		// As above, with bound values: a handle prepared for these rows.
+		h, res, err := s.conn.prepareAndExecuteBoundLocked(s.query, args)
 		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return nil, ctxErr
-			}
-			return nil, err
+			return nil, ctxErrOr(ctx, err)
 		}
-		res, err := ParseExecute(resp, s.columns, s.stmtType, s.conn.protoVer)
+		totalCount = res.TotalTupleCount
+		tupleCount = res.TupleCount
+		fetchedRows = res.Rows
+		columns = h.prepared.Columns
+		qh = h.handle
+		gen = h.generation
+		ownsHandle = true
+	default:
+		res, err := s.executeLocked(args)
 		if err != nil {
-			return nil, s.conn.replyErr(err)
+			return nil, ctxErrOr(ctx, err)
 		}
 		totalCount = res.TotalTupleCount
 		tupleCount = res.TupleCount

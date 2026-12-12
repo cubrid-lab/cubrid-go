@@ -61,6 +61,9 @@ type fakeCAS struct {
 	dropAfterSetSession int
 	// setErrorSession makes that session reject SET_DB_PARAMETER.
 	setErrorSession int
+	// executeBodies records the body (after the function code) of every
+	// EXECUTE request, in order, so tests can check the bound values.
+	executeBodies [][]byte
 }
 
 func newFakeCAS(t *testing.T) *fakeCAS {
@@ -180,14 +183,22 @@ func (f *fakeCAS) serve(session int, nc net.Conn) {
 			query := string(body[4 : 4+n-1])
 			handles = append(handles, query)
 			f.record(fmt.Sprintf("%s PREPARE %s", name, query))
+			var prep []byte
 			if strings.HasPrefix(query, "SELECT") {
-				reply = outTranPacket(selectPrepareBody(base + int32(len(handles))))
+				prep = selectPrepareBody(base + int32(len(handles)))
 			} else {
-				reply = outTranPacket(noColumnPrepareBody(base+int32(len(handles)), StmtUpdate))
+				prep = noColumnPrepareBody(base+int32(len(handles)), StmtUpdate)
 			}
+			// Report one placeholder per '?', as the CAS does; the bind
+			// count follows the handle, cache lifetime and statement type.
+			binary.BigEndian.PutUint32(prep[9:13], uint32(strings.Count(query, "?")))
+			reply = outTranPacket(prep)
 		case FuncExecute:
 			query := sqlOf(body)
 			f.record(fmt.Sprintf("%s EXECUTE %s", name, query))
+			f.mu.Lock()
+			f.executeBodies = append(f.executeBodies, append([]byte(nil), body...))
+			f.mu.Unlock()
 			if strings.HasPrefix(query, "SELECT") {
 				reply = outTranPacket(selectExecuteBody(f.rowsTotal))
 			} else {

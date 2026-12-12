@@ -76,7 +76,7 @@ the reply. Every path that can send a request or reconnect holds it:
 |:--|:--|:--|:--|
 | `conn.QueryContext`, `conn.ExecContext` (including the escaping-mode probe, `LAST_INSERT_ID()` lookup and handle cleanup inside them) | yes | yes | yes |
 | `conn.Ping` | yes | yes | yes |
-| `conn.PrepareContext`, `stmt.ExecContext`, `stmt.QueryContext` (including the escaping-mode probe, `LAST_INSERT_ID()` lookup and handle cleanup inside them) | yes | yes | yes |
+| `conn.PrepareContext`, `stmt.ExecContext`, `stmt.QueryContext` (including preparing a statement again, the `LAST_INSERT_ID()` lookup and handle cleanup inside them) | yes | yes | yes |
 | `conn.Prepare`, `stmt.Exec`, `stmt.Query` (context-free forms, which `database/sql` does not call), `conn.ServerVersion`, `stmt.Close` | yes | yes | no |
 | `rows.Next` (when it fetches more rows), `rows.Close` (when the rows own their handle), and either of them when it sends a closed statement's deferred `CLOSE_REQ` | yes | yes | no |
 | `tx.Commit`, `tx.Rollback` | yes | yes | no |
@@ -93,11 +93,11 @@ the reply. Every path that can send a request or reconnect holds it:
 | `casInfo` (CAS status, including in/out of transaction) | `connect`, every reply, `CHECK_CAS` | `conn.mu` |
 | `closed` | `Close`, `retireTransport`, an interrupted probe | `conn.mu`, or before `Driver.Open` returns the connection (`retireTransport` on a failed handshake) |
 | `autoCommit` | `Begin`, `BeginTx`, `Commit`, `Rollback` | `conn.mu` |
-| `protoVer`, `stringEscapeMode` | `connect`, first parameterized execution | `conn.mu` |
+| `protoVer`, `stringEscapeMode` | `connect`, first direct query or execution with arguments (`QueryContext`, `ExecContext`) | `conn.mu` |
 | `reqCtx`, `reqDeadline` (running request) | start and end of `QueryContext`, `ExecContext`, `PrepareContext`, `stmt.ExecContext`, `stmt.QueryContext`, `BeginTx`, `Ping` | `conn.mu` |
 | `canceled` (sticky cancellation of the running request) | cancel watcher; cleared when the watcher stops | atomic |
 | host, port, credentials, `timeout` | `Driver.Open` | not changed after `Open` |
-| `stmt.closed`, `stmt.queryHandle`, `stmt.openRows` (rows that may still fetch with the statement's handle) | `stmt.Close`, `stmt.Query`, and `rows.Next`/`rows.Close` when they stop using the handle | `conn.mu` |
+| `stmt.closed`, `stmt.queryHandle`, `stmt.openRows` (rows that may still fetch with the statement's handle); `stmt.generation`, `stmt.stmtType`, `stmt.bindCount`, `stmt.columns` | `stmt.Close`, `stmt.Query`, `stmt.Exec` (which prepare the statement again when the server no longer has a valid plan for it), and `rows.Next`/`rows.Close` when they stop using the handle | `conn.mu` |
 | statement SQL, type, columns, `generation` | `conn.Prepare` | not changed after `Prepare` |
 | `rows` buffer, offsets, `closed`, `queryHandle`, `stmt` | `rows.Next`, `rows.Close` | the caller (`database/sql` connection lock) |
 
@@ -146,10 +146,11 @@ Executing the statement again while such rows are open has the same root:
 `EXECUTE` on the prepared handle makes the CAS replace the cursor those rows
 fetch from, and on CUBRID 11.2 they went on to read the new result from
 their own offset, with no error. While rows from a statement can still
-fetch, `stmt.Query` and `stmt.Exec` without arguments therefore run the
-statement's SQL with `PREPARE_AND_EXECUTE`, which gives the new execution
-its own handle, as they always do with arguments. Each result set reads its
-own rows.
+fetch, `stmt.Query` and `stmt.Exec` therefore give the new execution a
+handle of its own: without arguments they run the statement's SQL with
+`PREPARE_AND_EXECUTE`; with arguments they prepare it again and run that
+handle with the values bound, because `PREPARE_AND_EXECUTE` cannot carry
+bound values. Each result set reads its own rows.
 
 ## Known limitations
 

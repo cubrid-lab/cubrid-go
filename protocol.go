@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -64,26 +65,7 @@ func parseColumnMetadata(reader *PacketReader, count int) []ColumnMetaData {
 	}
 	cols := make([]ColumnMetaData, 0, count)
 	for i := 0; i < count && reader.err == nil; i++ {
-		legacyType := int(reader.parseByte())
-		var colType int
-		if legacyType&0x80 != 0 {
-			// Bit 0x80 means a second type byte follows. For a collection
-			// column, bits 0x60 hold the collection kind and the second
-			// byte is only its element type, so the kind must be kept:
-			// recording the element type would decode the collection's
-			// cells as that type.
-			colType = int(reader.parseByte())
-			switch legacyType & 0x60 {
-			case 0x20:
-				colType = TypeSet
-			case 0x40:
-				colType = TypeMultiset
-			case 0x60:
-				colType = TypeSequence
-			}
-		} else {
-			colType = legacyType
-		}
+		colType, _ := parseTypeCode(reader)
 		scale := int(reader.parseShort())
 		precision := int(reader.parseInt())
 
@@ -121,6 +103,29 @@ func parseColumnMetadata(reader *PacketReader, count int) []ColumnMetaData {
 		})
 	}
 	return cols
+}
+
+// parseTypeCode reads a CAS type code and returns it with the number of
+// bytes it took. Bit 0x80 of the first byte means a second type byte
+// follows. For a collection, bits 0x60 of the first byte hold the collection
+// kind and the second byte is only its element type, so the kind must be
+// kept: recording the element type would decode the collection's cells as
+// that type.
+func parseTypeCode(reader *PacketReader) (int, int) {
+	first := int(reader.parseByte())
+	if first&0x80 == 0 {
+		return first, 1
+	}
+	colType := int(reader.parseByte())
+	switch first & 0x60 {
+	case 0x20:
+		colType = TypeSet
+	case 0x40:
+		colType = TypeMultiset
+	case 0x60:
+		colType = TypeSequence
+	}
+	return colType, 2
 }
 
 // parseResultInfos parses count result-info entries from reader. A count
@@ -241,15 +246,23 @@ func parseRowData(
 			}
 			colType := col.ColumnType
 			if isCallType || colType == TypeNull {
-				// The cell starts with the value's own type byte. A cell
-				// with nothing after it is read as NULL, as before.
+				// The cell starts with the value's own type code, one or
+				// two bytes (see parseTypeCode): a column whose type the
+				// server cannot know at PREPARE, such as SELECT ?, sends
+				// each value's type with it. A cell with nothing after the
+				// type is read as NULL, as before.
 				if size <= 0 {
 					reader.take(size) // a negative size is malformed
 					row[j] = nil
 					continue
 				}
-				colType = int(reader.parseByte())
-				size--
+				var typeLen int
+				colType, typeLen = parseTypeCode(reader)
+				size -= typeLen
+				if size < 0 {
+					reader.fail("column %d has a %d-byte value shorter than its type code", j, size+typeLen)
+					return nil
+				}
 				if size == 0 {
 					row[j] = nil
 					continue
@@ -698,8 +711,15 @@ func ParsePrepare(data []byte) (*PrepareResult, error) {
 
 // ─── Execute (FC=3) ───────────────────────────────────────────────────────────
 
-// WriteExecute returns an EXECUTE request packet (FC=3).
-// Typed bind parameters are encoded and sent over the wire — no SQL interpolation.
+// WriteExecute returns an EXECUTE request packet (FC=3) that runs the
+// prepared statement queryHandle with args bound as typed parameters (see
+// writeExecute for the layout and addBindValue for the accepted types). The
+// SQL text is never changed: the values travel next to it.
+//
+// WriteExecute cannot report an argument it has no verified encoding for (a
+// type other than nil, bool, int64, float64, string, []byte or time.Time; a
+// NaN or infinite float64; a time.Time whose UTC year is outside 1..9999). It
+// returns nil for such arguments instead of guessing a representation.
 func WriteExecute(
 	queryHandle int,
 	stmtType int,
@@ -707,9 +727,39 @@ func WriteExecute(
 	autoCommit bool,
 	casInfo [SizeCASInfo]byte,
 ) []byte {
+	binds, err := encodeBindArgs(args)
+	if err != nil {
+		return nil
+	}
+	return writeExecute(queryHandle, stmtType, binds, autoCommit, casInfo)
+}
+
+// writeExecute returns an EXECUTE request packet (FC=3) for queryHandle with
+// the bound values binds, as encodeBindArgs returns them.
+//
+// The CAS reads EXECUTE as a list of length-prefixed arguments (cas_function.c
+// fn_execute_internal, protocol version 1 or later): query handle, execute
+// flag, max column size, max row count, parameter modes (NULL unless a CALL
+// has OUT parameters), fetch flag, autocommit, forward-only, cache time and
+// query timeout. Every argument after those ten is a bound value, sent as two
+// arguments, its CCI type code and its bytes. The CAS rejects a request whose
+// pair count differs from the statement's placeholder count (CAS_ER_NUM_BIND)
+// before executing anything. TestBindWireProbeIntegration checks this layout
+// against a real CUBRID server.
+func writeExecute(
+	queryHandle int,
+	stmtType int,
+	binds []byte,
+	autoCommit bool,
+	casInfo [SizeCASInfo]byte,
+) []byte {
 	fetchFlag := byte(0)
 	if stmtType == StmtSelect {
 		fetchFlag = 1
+	}
+	autoCommitFlag := byte(0)
+	if autoCommit {
+		autoCommitFlag = 1
 	}
 	w := newPacketWriter()
 	w.writeByte(FuncExecute)
@@ -717,28 +767,13 @@ func WriteExecute(
 	w.addByte(ExecuteNormal)
 	w.addInt(0) // max_col_size
 	w.addInt(0) // max_row_size
-
-	// Bind-parameter block: int32(size) + packed params, or int32(0) for none.
-	bindData := encodeBindParams(args)
-	if len(bindData) > 0 {
-		w.addBytes(bindData)
-	} else {
-		w.writeInt(0) // NULL — no bind params
-	}
-
-	// Fetch / commit / cursor options (raw, not length-prefixed).
-	w.writeInt(1)          // bind_mode_count
-	w.writeByte(fetchFlag) // fetch inline rows for SELECT
-	w.addByte(func() byte {
-		if autoCommit {
-			return 1
-		}
-		return 0
-	}())
+	w.addNull() // parameter modes: none (no OUT parameters)
+	w.addByte(fetchFlag)
+	w.addByte(autoCommitFlag)
 	w.addByte(1) // forward_only
 	w.addCacheTime()
 	w.addInt(0) // query timeout
-
+	w.writeRawBytes(binds)
 	payload := w.toBytes()
 	return append(buildProtocolHeader(len(payload), casInfo), payload...)
 }
@@ -805,81 +840,103 @@ func ParseExecute(
 
 // ─── Bind-parameter encoding ──────────────────────────────────────────────────
 
-// encodeBindParams packs []driver.Value into the CUBRID CAS wire format.
-//
-// Each parameter is encoded as:
-//
-//	int32  size   — number of bytes to follow; 0 means SQL NULL
-//	byte   type   — CUBRIDDataType (omitted when size == 0)
-//	bytes  value  — type-specific raw bytes (size-1 bytes)
-//
-// The returned slice is the concatenation of all parameter encodings.
-// The caller prepends the total length via addBytes().
-func encodeBindParams(args []driver.Value) []byte {
-	if len(args) == 0 {
-		return nil
-	}
+// encodeBindArgs returns args encoded as EXECUTE bind arguments (see
+// addBindValue), or an error naming the first argument that has no verified
+// encoding. Callers encode before sending anything, so a rejected argument
+// never leaves a request half sent.
+func encodeBindArgs(args []driver.Value) ([]byte, error) {
 	w := newPacketWriter()
-	for _, arg := range args {
-		encodeOneParam(w, arg)
+	for i, arg := range args {
+		if err := addBindValue(w, arg); err != nil {
+			return nil, fmt.Errorf("cubrid: parameter %d: %w", i+1, err)
+		}
 	}
-	return w.toBytes()
+	return w.toBytes(), nil
 }
 
-func encodeOneParam(w *PacketWriter, arg driver.Value) {
-	if arg == nil {
-		w.writeInt(0) // SQL NULL
-		return
-	}
+// addBindValue appends one bound parameter as the two CAS arguments the CAS
+// reads for it (cas_execute.c netval_to_dbval): the CCI type code, then the
+// value. Only the database/sql value types are accepted, each with the type
+// the CAS stores it as:
+//
+//	nil        NULL (an empty value argument)
+//	bool       SHORT, 1 or 0
+//	int64      BIGINT, 8 bytes
+//	float64    DOUBLE, 8 bytes; NaN and infinities are rejected
+//	string     STRING, the UTF-8 bytes and a terminating NUL
+//	[]byte     VARBIT, the raw bytes
+//	time.Time  DATETIME in UTC to the millisecond, seven SHORTs
+//
+// An empty []byte is sent as an empty STRING instead: the CAS reads a
+// zero-length value as NULL, while an empty STRING is stored in a BIT VARYING
+// column as X” and compares equal to X” (checked against CUBRID 11.4).
+//
+// Anything else returns an error: a value is never stringified or guessed.
+func addBindValue(w *PacketWriter, arg driver.Value) error {
 	switch v := arg.(type) {
+	case nil:
+		w.addByte(TypeNull)
+		w.addNull()
 	case bool:
-		w.writeInt(1 + SizeShort) // type + int16
-		w.writeByte(TypeShort)
+		w.addByte(TypeShort)
 		if v {
-			w.writeShort(1)
+			w.addShort(1)
 		} else {
-			w.writeShort(0)
+			w.addShort(0)
 		}
 	case int64:
-		w.writeInt(1 + SizeLong) // type + int64
-		w.writeByte(TypeBigInt)
-		w.writeLong(v)
+		w.addByte(TypeBigInt)
+		w.addLong(v)
 	case float64:
-		w.writeInt(1 + SizeDouble) // type + float64
-		w.writeByte(TypeDouble)
-		w.writeDouble(v)
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return &ProgrammingError{CubridError{Code: -1,
+				Message: "non-finite float64 parameters (NaN or infinity) are not supported"}}
+		}
+		w.addByte(TypeDouble)
+		w.addDouble(v)
 	case string:
-		encoded := []byte(v)
-		w.writeInt(int32(1 + len(encoded) + 1)) // #nosec G115 -- type + utf8 + null byte; the string is part of the request payload, which conn.roundTrip caps at MaxInt32 bytes (checkRequestLength) before anything is sent
-		w.writeByte(TypeString)
-		w.writeRawBytes(encoded)
-		w.writeByte(0x00)
+		w.addByte(TypeString)
+		w.writeNullTermString(v)
 	case []byte:
-		w.writeInt(int32(1 + len(v))) // #nosec G115 -- type + raw bytes; v is part of the request payload, which conn.roundTrip caps at MaxInt32 bytes (checkRequestLength) before anything is sent
-		w.writeByte(TypeVarBit)
-		w.writeRawBytes(v)
+		if len(v) == 0 {
+			w.addByte(TypeString)
+			w.writeNullTermString("")
+			break
+		}
+		w.addByte(TypeVarBit)
+		w.addBytes(v)
 	case time.Time:
 		v = v.UTC()
-		w.writeInt(1 + SizeDatetime) // type + 7×int16
-		w.writeByte(TypeDatetime)
-		w.writeShort(int16(v.Year()))             // #nosec G115 -- CUBRID DATE/DATETIME years are 1..9999 and fit int16; internal callers interpolate time.Time args into SQL client-side (stmt.sqlForExecLocked) and call WriteExecute with nil args; external callers of the exported WriteExecute can still send an out-of-range year (wrong date, not memory-unsafe)
-		w.writeShort(int16(v.Month()))            // #nosec G115 -- time.Time.Month() is 1..12
-		w.writeShort(int16(v.Day()))              // #nosec G115 -- time.Time.Day() is 1..31
-		w.writeShort(int16(v.Hour()))             // #nosec G115 -- time.Time.Hour() is 0..23
-		w.writeShort(int16(v.Minute()))           // #nosec G115 -- time.Time.Minute() is 0..59
-		w.writeShort(int16(v.Second()))           // #nosec G115 -- time.Time.Second() is 0..59
-		w.writeShort(int16(v.Nanosecond() / 1e6)) // #nosec G115 -- time.Time.Nanosecond() is 0..999999999, so milliseconds are 0..999
+		if y := v.Year(); y < 1 || y > 9999 {
+			return &ProgrammingError{CubridError{Code: -1,
+				Message: fmt.Sprintf("time.Time parameter has year %d (UTC); CUBRID DATETIME supports years 1 to 9999", y)}}
+		}
+		w.addByte(TypeDatetime)
+		w.addDatetime(v)
 	default:
-		// Fallback: stringify unknown types.
-		s := fmt.Sprintf("%v", v)
-		encoded := []byte(s)
-		w.writeInt(int32(1 + len(encoded) + 1)) // #nosec G115 -- the string is part of the request payload, which conn.roundTrip caps at MaxInt32 bytes (checkRequestLength) before anything is sent
-		w.writeByte(TypeString)
-		w.writeRawBytes(encoded)
-		w.writeByte(0x00)
+		return fmt.Errorf("unsupported parameter type %T", arg)
 	}
+	return nil
 }
 
-// Ensure imports are used.
-var _ = fmt.Sprintf
-var _ time.Time
+// CAS error indicator and the CAS_ER_STMT_POOLING code, in the current
+// numbering and in the older one (code + 9000) that the CAS sends to clients
+// that did not announce the renewed error codes, as this driver does not.
+const (
+	casErrorIndicator      = -1
+	casErStmtPooling       = -10024
+	casErStmtPoolingLegacy = -1024
+)
+
+// isStmtPoolingReply reports whether resp is the CAS's CAS_ER_STMT_POOLING
+// error reply: the CAS no longer has a valid plan for the handle and did not
+// run the statement. The error indicator distinguishes it from a database
+// error with the same number.
+func isStmtPoolingReply(resp []byte) bool {
+	reader := newPacketReader(resp)
+	reader.parseRawBytes(SizeCASInfo)
+	indicator := reader.parseInt()
+	code := reader.parseInt()
+	return reader.err == nil && indicator == casErrorIndicator &&
+		(code == casErStmtPooling || code == casErStmtPoolingLegacy)
+}
