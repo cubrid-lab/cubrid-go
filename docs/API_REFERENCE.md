@@ -408,7 +408,8 @@ when preparing; otherwise the call fails and no `EXECUTE` is sent. A call
 made while rows are still open prepares its temporary handle first and
 checks the count afterwards, so a `PREPARE` may already have been sent. The
 same holds for the next call after a failed re-prepare left the statement
-without a handle.
+without a handle. A direct driver call with no arguments while rows are open
+sends `PREPARE_AND_EXECUTE` and does not run this count check.
 
 ### Prepared Statement Lifetime
 

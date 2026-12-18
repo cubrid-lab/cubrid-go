@@ -213,7 +213,10 @@ from the start, so an old handle number can name a different statement there.
 cubrid-go therefore never sends an old handle on a new session:
 
 - `stmt.Exec` / `stmt.Query`, with or without arguments, return
-  `driver.ErrBadConn` before anything is sent. For a statement from `db.Prepare`, `database/sql`
+  `driver.ErrBadConn` before anything is sent. One exception: a call with
+  arguments made while rows from the same statement are still open prepares a
+  temporary handle on the current session, so it can succeed after a
+  reconnect instead of returning `driver.ErrBadConn`. For a statement from `db.Prepare`, `database/sql`
   discards the connection and prepares the statement again on another one, so
   the call succeeds without application changes.
 - A statement bound to one connection (`sql.Conn`, `sql.Tx`) cannot move to
@@ -234,8 +237,9 @@ reads) does not need this: the server reports that its plan for the handle is
 no longer valid before running the statement, and the driver prepares the
 statement again on the same session and runs it. This applies to the
 statement's own handle; a call made while rows from the same statement are
-still open uses a temporary handle and returns the error instead, so run it
-again.
+still open prepares a fresh temporary handle. It succeeds when that fresh plan
+is valid, and returns the error only if the temporary plan becomes invalid
+before its own execution; in that case run the call again.
 
 ## Query Issues
 
