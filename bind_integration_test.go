@@ -346,6 +346,10 @@ func TestPreparedStmtLifecycleIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
 	}
+	// The pool holds a single connection, so a failed step must still end the
+	// transaction; otherwise the table cleanup waits on it forever. After a
+	// successful Commit this Rollback returns sql.ErrTxDone, which is ignored.
+	defer func() { _ = bulk.Rollback() }()
 	bulkIns, err := bulk.Prepare("INSERT INTO " + table + " (k, v) VALUES (?, ?)")
 	if err != nil {
 		t.Fatalf("Prepare: %v", err)
@@ -374,6 +378,9 @@ func TestPreparedStmtLifecycleIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BeginTx: %v", err)
 		}
+		// Same reason as above: release the only pooled connection on an early
+		// failure. The explicit Commit or Rollback below ends it on success.
+		defer func() { _ = tx.Rollback() }()
 		st, err := tx.Prepare("INSERT INTO " + table + " (k, v) VALUES (?, ?)")
 		if err != nil {
 			t.Fatalf("tx Prepare: %v", err)
@@ -415,6 +422,9 @@ func TestPreparedStmtLifecycleIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first Query: %v", err)
 	}
+	// Close the result sets before the pinned connection is released, even if
+	// the test stops early (deferred calls run in reverse order).
+	defer func() { _ = first.Close() }()
 	var got []int64
 	for i := 0; i < 5 && first.Next(); i++ {
 		var k int64
@@ -425,6 +435,7 @@ func TestPreparedStmtLifecycleIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second Query while the first is open: %v", err)
 	}
+	defer func() { _ = second.Close() }()
 	n2 := 0
 	for second.Next() {
 		n2++

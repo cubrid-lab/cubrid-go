@@ -232,7 +232,10 @@ cubrid-go therefore never sends an old handle on a new session:
 A schema change (for example `ALTER TABLE` on a table a prepared statement
 reads) does not need this: the server reports that its plan for the handle is
 no longer valid before running the statement, and the driver prepares the
-statement again on the same session and runs it.
+statement again on the same session and runs it. This applies to the
+statement's own handle; a call made while rows from the same statement are
+still open uses a temporary handle and returns the error instead, so run it
+again.
 
 ## Query Issues
 

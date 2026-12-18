@@ -360,8 +360,12 @@ How the values reach the server depends on how the statement is run.
 **Prepared statements** (`db.Prepare`, `tx.Prepare`, `conn.PrepareContext`)
 send their values **bound**, next to the SQL, never inside it. `Prepare` sends
 `PREPARE` (FC=2) once; every `Exec` and `Query` sends `EXECUTE` (FC=3) on that
-same server handle with the arguments as typed values, so the statement is
-compiled once and the SQL text is never rewritten. Quotes, backslashes and NUL
+server handle with the arguments as typed values, so the statement is
+compiled once and the SQL text is never rewritten. While rows from the
+statement are still open, that handle is in use by the rows, so a further
+call prepares a separate temporary handle (`PREPARE` then `EXECUTE`) and
+releases it with its result; the statement is then compiled again for that
+call. Quotes, backslashes and NUL
 bytes in a string need no escaping, and the server's `no_backslash_escapes`
 setting does not matter.
 
@@ -400,7 +404,11 @@ cannot convert (for example an `int64` beyond `INTEGER`, or a time before 1970
 for `TIMESTAMP`) with an error instead of storing something else.
 
 The argument count must equal the number of `?` placeholders the server found
-when preparing; otherwise the call fails before anything is sent.
+when preparing; otherwise the call fails and no `EXECUTE` is sent. A call
+made while rows are still open prepares its temporary handle first and
+checks the count afterwards, so a `PREPARE` may already have been sent. The
+same holds for the next call after a failed re-prepare left the statement
+without a handle.
 
 ### Prepared Statement Lifetime
 
@@ -408,7 +416,10 @@ when preparing; otherwise the call fails before anything is sent.
   (`CAS_ER_STMT_POOLING`: after the table was altered or recreated, or after
   the server refused to convert a bound value), the statement did not run;
   the driver releases the handle, prepares the SQL again and executes it once
-  more. Any other error is returned and never repeated.
+  more. This retry applies to the statement's own reused handle. A call that
+  runs on a temporary handle (while rows are open) is not retried: if the plan
+  becomes invalid between its `PREPARE` and `EXECUTE`, the error is returned.
+  Any other error is returned and never repeated.
 - If the connection reconnected since `Prepare` (for example after a broker
   restart), the handle belongs to the old session and is never sent; the call
   returns `driver.ErrBadConn` before sending anything, and `database/sql`

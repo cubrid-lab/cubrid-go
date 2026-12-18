@@ -98,7 +98,7 @@ the reply. Every path that can send a request or reconnect holds it:
 | `canceled` (sticky cancellation of the running request) | cancel watcher; cleared when the watcher stops | atomic |
 | host, port, credentials, `timeout` | `Driver.Open` | not changed after `Open` |
 | `stmt.closed`, `stmt.queryHandle`, `stmt.openRows` (rows that may still fetch with the statement's handle); `stmt.generation`, `stmt.stmtType`, `stmt.bindCount`, `stmt.columns` | `stmt.Close`, `stmt.Query`, `stmt.Exec` (which prepare the statement again when the server no longer has a valid plan for it), and `rows.Next`/`rows.Close` when they stop using the handle | `conn.mu` |
-| statement SQL, type, columns, `generation` | `conn.Prepare` | not changed after `Prepare` |
+| statement SQL (`query`) | `conn.Prepare` | not changed after `Prepare` |
 | `rows` buffer, offsets, `closed`, `queryHandle`, `stmt` | `rows.Next`, `rows.Close` | the caller (`database/sql` connection lock) |
 
 ### The cancel watcher

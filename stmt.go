@@ -309,6 +309,11 @@ func (c *conn) prepareAndExecuteBoundLocked(query string, args []driver.Value) (
 		return boundHandle{}, nil, driver.ErrBadConn
 	}
 	if err != nil {
+		// The request was rejected before sending (for example it exceeds the
+		// CAS size limit) or the exchange failed. Release the temporary handle
+		// so repeated calls cannot pile up handles on a session that is still
+		// usable. This is best effort: a handle from a lost session is ignored.
+		c.closeQueryHandle(h.handle, h.generation)
 		return boundHandle{}, nil, err
 	}
 	res, err := ParseExecute(resp, pr.Columns, pr.StatementType, c.protoVer)

@@ -462,6 +462,10 @@ func TestPreparedQueryWithArgsWhileRowsOpenUsesOwnHandle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first Query: %v", err)
 	}
+	// Close the rows before the pinned connection is released, even if the test
+	// stops early. The explicit Close calls below stay, because the expected
+	// request order depends on when each result set is closed.
+	defer func() { _ = first.Close() }()
 	if !first.Next() {
 		t.Fatalf("first rows: %v", first.Err())
 	}
@@ -469,6 +473,7 @@ func TestPreparedQueryWithArgsWhileRowsOpenUsesOwnHandle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second Query: %v", err)
 	}
+	defer func() { _ = second.Close() }()
 	for second.Next() {
 	}
 	if err := second.Err(); err != nil {
