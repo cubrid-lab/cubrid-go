@@ -140,3 +140,31 @@ The safety, build, test and release rules in this repository are authoritative.
 This repository owns **the Go database/sql CAS driver**. Author issue and PR titles, summaries, ADR context, acceptance criteria, and release decisions from **cubrid-go**'s actual code, public contract and evidence. For changes affecting Go database/sql/driver interfaces, physical CAS sessions, Go module imports, context cancellation, and real CUBRID tests, cite local files/tests, expected behavior and actual verification. Do not use another repository's failures, ADRs, issue tracker or language-specific tooling as a governing authority or as the motivation in a title. Do not copy issue/PR templates from an unrelated package. GORM integrations are external consumers; coordinate through a documented Go module/API contract without adopting another repository's design or release plan.
 
 Cross-repository links are appropriate only for a **verified dependency/API compatibility boundary**, independently executed semantic comparison (such as official JDBC), or an explicitly identified coordination requirement. Label such references as context, not as this repository's acceptance proof, and keep tracking and release decisions local. During PR review, check issue title/body, PR title/body, ADRs, AGENTS/CONTRIBUTING, and user-facing release notes for misplaced external project references before merge.
+
+## Issue triage lifecycle
+
+New issues in this repository begin with `status: needs triage`. Issue
+templates attach the label and the `issues: opened` workflow covers external
+submissions. GitHub Actions creating issues with `GITHUB_TOKEN` must attach
+the label at creation because their own events may not retrigger the workflow.
+
+1. Review the problem, evidence/unknowns, duplicate issues and open PRs,
+   owning repository, type, scope/non-goals, acceptance and prerequisites.
+2. Compare **every open issue in this repository**, including paginated
+   results. Judge impact, urgency, known risks and blocked versus executable
+   work; do not simply sort by issue age or PR creation time.
+3. Set one `priority: critical/high/medium/low` and one existing
+   `size: XS/S/M/L/XL`. Split overlarge independent work, preserving
+   contributor ownership and existing issue acceptance criteria.
+4. Re-fetch GitHub labels and verify type, priority, size, scope and duplicate
+   disposition. Remove `status: needs triage` only after this manual review;
+   retain it while evidence or decisions are pending. If a "Mark new issues
+   for triage" run exists or is still pending for the issue (Actions tab),
+   wait for it to finish first: that run adds the label when the issue opens,
+   so a removal made before it ends would be undone and the reviewed issue
+   would return to the triage queue. If no run will be scheduled, for example
+   for an issue created with `GITHUB_TOKEN`, remove the label once the manual
+   review is complete.
+
+No bot chooses priority or auto-completes triage. Existing security, checks
+and release safeguards remain authoritative; do not create new PR gates.
