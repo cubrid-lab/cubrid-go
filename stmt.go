@@ -303,6 +303,10 @@ type boundHandle struct {
 // EXECUTE, the handle died with its session and nothing was executed, so
 // driver.ErrBadConn is safe. If EXECUTE fails, the handle is released here;
 // on success the caller owns it. The caller holds c.mu.
+//
+// A stale-plan error (CAS_ER_STMT_POOLING) from this EXECUTE is returned, not
+// retried: the handle was prepared a moment ago, and only the statement's own
+// reused handle is re-prepared (see executeLocked).
 func (c *conn) prepareAndExecuteBoundLocked(query string, args []driver.Value) (boundHandle, *ExecuteResult, error) {
 	binds, err := encodeBindArgs(args)
 	if err != nil {
