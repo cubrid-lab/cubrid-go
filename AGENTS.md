@@ -158,7 +158,11 @@ the label at creation because their own events may not retrigger the workflow.
    contributor ownership and existing issue acceptance criteria.
 4. Re-fetch GitHub labels and verify type, priority, size, scope and duplicate
    disposition. Remove `status: needs triage` only after this manual review;
-   retain it while evidence or decisions are pending.
+   retain it while evidence or decisions are pending. Before removing it,
+   confirm that the "Mark new issues for triage" run for the issue has
+   finished (Actions tab): that run adds the label when the issue opens, so a
+   removal made before it ends would be undone and the reviewed issue would
+   return to the triage queue.
 
 No bot chooses priority or auto-completes triage. Existing security, checks
 and release safeguards remain authoritative; do not create new PR gates.
