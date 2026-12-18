@@ -411,7 +411,8 @@ When reading result rows, the driver returns these Go types:
 | `TIME` | `time.Time` | Normalized to UTC |
 | `TIMESTAMP`, `DATETIME` | `time.Time` | Normalized to UTC |
 | `BIT`, `BIT VARYING` | `[]byte` | An empty value is an empty, non-nil `[]byte`, not `nil` |
-| `BLOB`, `CLOB` | `[]byte` | Raw bytes only |
+| `BLOB`, `CLOB` | `[]byte` | The bytes are the server's LOB locator, not the column's content: the driver does not read LOB data yet ([#115](https://github.com/cubrid-lab/cubrid-go/issues/115)) |
+| `TIMESTAMPTZ`, `TIMESTAMPLTZ`, `DATETIMETZ`, `DATETIMELTZ` | `[]byte` | Not decoded yet: the bytes are the undecoded wire value (date and time fields followed by the zone text), and `ColumnTypeDatabaseTypeName` reports `UNKNOWN` ([#108](https://github.com/cubrid-lab/cubrid-go/issues/108)) |
 | `SET`, `MULTISET`, `SEQUENCE` | not supported yet | `rows.Next` (and `Scan`) returns `cubrid: column "<name>": SET values are not supported yet` (or `MULTISET`, `SEQUENCE`); the connection stays usable. `ColumnTypeDatabaseTypeName` reports `SET`, `MULTISET` or `SEQUENCE`. A collection literal such as `{1,2,3}` is a `SEQUENCE`. The Go mapping is to be decided in [#70](https://github.com/cubrid-lab/cubrid-go/issues/70) |
 | `ENUM` | `string` | |
 | `NULL` | `nil` | |

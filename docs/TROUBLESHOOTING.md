@@ -408,19 +408,24 @@ GORM's base migrator may add `DEFAULT ` (with trailing space) for auto-increment
 
 ### BLOB/CLOB handling
 
-cubrid-go supports BLOB and CLOB as raw bytes only:
+cubrid-go does not read LOB content yet. Scanning a `BLOB` or `CLOB` column
+into `[]byte` (or `string`) gives the server's LOB *locator*, a reference to
+where the server stores the object, not the stored bytes. Nothing in the value
+marks it as a locator, so do not treat it as the column's content.
 
 ```go
-// Writing
+// Writing a []byte parameter (sent as a hex literal)
 data := []byte("Hello, CUBRID!")
 db.Exec("INSERT INTO docs (content) VALUES (?)", data)
 
-// Reading
+// Reading: content holds the LOB locator, not "Hello, CUBRID!"
 var content []byte
 db.QueryRow("SELECT content FROM docs WHERE id = ?", 1).Scan(&content)
 ```
 
-> **Limitation**: CUBRID's LOB locator protocol is not implemented. Large objects are transferred as raw bytes in a single round-trip.
+> **Limitation**: the CAS request that reads LOB data through a locator is not
+> implemented, so the driver cannot return the content. See
+> [#115](https://github.com/cubrid-lab/cubrid-go/issues/115).
 
 ### SET/MULTISET/SEQUENCE columns
 
