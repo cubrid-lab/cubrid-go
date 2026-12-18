@@ -255,25 +255,27 @@ func (s *stmt) executeLocked(args []driver.Value) (*ExecuteResult, error) {
 // again as a new one. The caller holds conn.mu, and no rows fetch with the
 // old handle.
 func (s *stmt) reprepareLocked() error {
-	// A statement belongs to the session that prepared it. If the connection
-	// moved to a new session since, for example because an earlier re-prepare
-	// failed and left the statement without a handle, preparing it here would
-	// make it silently adopt that session. Report it as lost, like any other
-	// statement from an earlier session. checkReconnect runs first because it
-	// is what replaces a dead session.
-	if err := s.conn.checkReconnect(); err != nil {
-		return err
-	}
-	if s.generation != s.conn.generation {
-		return driver.ErrBadConn
-	}
 	if s.queryHandle > 0 {
 		s.conn.closeQueryHandle(s.queryHandle, s.generation)
 		s.queryHandle = 0
 	}
-	res, err := s.conn.sendPrepareLocked(s.query)
+	// A statement belongs to the session that prepared it. PREPARE is sent
+	// through the generation-checked path, which reconnects if needed and
+	// compares the session just before sending, so a statement left without a
+	// handle (for example by an earlier failed re-prepare) cannot silently
+	// adopt a session that replaced its own, whenever the replacement happens.
+	// It is reported as lost, like any other statement from an earlier session.
+	req := WritePrepare(s.query, s.conn.autoCommit, s.conn.casInfo)
+	resp, err := s.conn.sendAndRecvHandle(s.generation, req)
 	if err != nil {
+		if errors.Is(err, errStaleHandle) {
+			return driver.ErrBadConn
+		}
 		return err
+	}
+	res, err := ParsePrepare(resp)
+	if err != nil {
+		return s.conn.replyErr(err)
 	}
 	s.queryHandle = res.QueryHandle
 	s.generation = s.conn.generation

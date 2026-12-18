@@ -422,9 +422,17 @@ sends `PREPARE_AND_EXECUTE` and does not run this count check.
   becomes invalid between its `PREPARE` and `EXECUTE`, the error is returned.
   Any other error is returned and never repeated.
 - If the connection reconnected since `Prepare` (for example after a broker
-  restart), the handle belongs to the old session and is never sent; the call
-  returns `driver.ErrBadConn` before sending anything, and `database/sql`
-  prepares the statement again on a connection.
+  restart), the handle belongs to the old session and is never sent; a call
+  that reuses the statement's own handle returns `driver.ErrBadConn` before
+  sending anything. The exception is a call with arguments made while rows
+  from the statement are still open: it prepares a temporary handle on the
+  current session, so it can succeed after a reconnect. What happens after
+  `driver.ErrBadConn` depends on how the statement was created. A statement
+  from `db.Prepare` is prepared again by `database/sql` on another connection.
+  A statement from `conn.PrepareContext` is pinned to its `sql.Conn`;
+  `database/sql` closes that connection and does not prepare the statement
+  elsewhere, so the caller must obtain a new connection and prepare the
+  statement again.
 - Running the statement again while rows from it are still open gives the new
   execution a handle of its own, so the open rows keep reading their own
   result.
