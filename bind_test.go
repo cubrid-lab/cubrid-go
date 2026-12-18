@@ -508,3 +508,51 @@ func TestPreparedQueryWithArgsWhileRowsOpenUsesOwnHandle(t *testing.T) {
 		t.Fatalf("both executions used handle %d, want a handle of its own for the second", h1)
 	}
 }
+
+// TestPreparedStmtAfterFailedReprepareDoesNotAdoptNewSession covers a
+// statement whose automatic re-prepare failed: it is left without a handle.
+// If the broker restarts before the next call, the connection reconnects, and
+// that call must not prepare the statement on the new session. The statement
+// belongs to the session that prepared it, so the call returns
+// driver.ErrBadConn and sends nothing for it, as for any other statement from
+// an earlier session.
+func TestPreparedStmtAfterFailedReprepareDoesNotAdoptNewSession(t *testing.T) {
+	f := newFakeCAS(t)
+	prepares := 0
+	f.rewrite = func(fc byte, reply []byte) []byte {
+		switch fc {
+		case FuncExecute:
+			// The server no longer has a valid plan: the driver re-prepares.
+			return stmtPoolingReply(casErrorIndicator)
+		case FuncPrepare:
+			prepares++
+			if prepares == 2 { // the re-prepare fails with a database error
+				return stmtPoolingReply(-2)
+			}
+		}
+		return reply
+	}
+	dc, err := (&Driver{}).Open(f.dsn())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	c := dc.(*conn)
+	defer func() { _ = c.Close() }()
+	prepared, err := c.Prepare("UPDATE t SET v = ?")
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	st := prepared.(*stmt)
+	if _, err := st.Exec([]driver.Value{"x"}); err == nil || errors.Is(err, driver.ErrBadConn) {
+		t.Fatalf("Exec with a failing re-prepare: got %v, want the database error", err)
+	}
+
+	f.restart() // the next call finds the session gone and reconnects
+
+	if _, err := st.Exec([]driver.Value{"x"}); !errors.Is(err, driver.ErrBadConn) {
+		t.Fatalf("Exec after the session was replaced: got %v, want driver.ErrBadConn", err)
+	}
+	if got := sessionLog(f.entries(), "s2"); len(got) != 0 {
+		t.Fatalf("the new session received %q for a statement of the earlier session", got)
+	}
+}

@@ -255,6 +255,18 @@ func (s *stmt) executeLocked(args []driver.Value) (*ExecuteResult, error) {
 // again as a new one. The caller holds conn.mu, and no rows fetch with the
 // old handle.
 func (s *stmt) reprepareLocked() error {
+	// A statement belongs to the session that prepared it. If the connection
+	// moved to a new session since, for example because an earlier re-prepare
+	// failed and left the statement without a handle, preparing it here would
+	// make it silently adopt that session. Report it as lost, like any other
+	// statement from an earlier session. checkReconnect runs first because it
+	// is what replaces a dead session.
+	if err := s.conn.checkReconnect(); err != nil {
+		return err
+	}
+	if s.generation != s.conn.generation {
+		return driver.ErrBadConn
+	}
 	if s.queryHandle > 0 {
 		s.conn.closeQueryHandle(s.queryHandle, s.generation)
 		s.queryHandle = 0
