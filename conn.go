@@ -737,14 +737,9 @@ func (c *conn) PrepareContext(ctx context.Context, query string) (driver.Stmt, e
 
 // prepareLocked sends PREPARE (FC=2) for query. The caller holds c.mu.
 func (c *conn) prepareLocked(query string) (driver.Stmt, error) {
-	req := WritePrepare(query, c.autoCommit, c.casInfo)
-	resp, err := c.sendAndRecv(req)
+	res, err := c.sendPrepareLocked(query)
 	if err != nil {
 		return nil, err
-	}
-	res, err := ParsePrepare(resp)
-	if err != nil {
-		return nil, c.replyErr(err)
 	}
 
 	return &stmt{
