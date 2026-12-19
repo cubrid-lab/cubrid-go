@@ -556,3 +556,61 @@ func TestPreparedStmtAfterFailedReprepareDoesNotAdoptNewSession(t *testing.T) {
 		t.Fatalf("the new session received %q for a statement of the earlier session", got)
 	}
 }
+
+// TestPreparedQueryWithArgsWhileRowsOpenSucceedsAfterReconnect pins the one
+// case in which a call on a statement from an earlier session does not return
+// driver.ErrBadConn: the call has arguments and rows from the statement are
+// still open. It prepares a temporary handle of its own, so it never sends
+// the statement's old handle, and it runs on whichever session the
+// connection has when it prepares. The earlier rows lost their server cursor
+// with the old session and are only closed.
+func TestPreparedQueryWithArgsWhileRowsOpenSucceedsAfterReconnect(t *testing.T) {
+	f := newFakeCAS(t)
+	f.rowsTotal = 2
+	f.answerFetch = true
+	db, err := sql.Open("cubrid", f.dsn())
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	db.SetMaxOpenConns(1)
+	ctx := context.Background()
+	cn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("Conn: %v", err)
+	}
+	defer func() { _ = cn.Close() }()
+
+	st, err := cn.PrepareContext(ctx, "SELECT v FROM t WHERE k = ?")
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	first, err := st.Query(int64(1))
+	if err != nil {
+		t.Fatalf("first Query: %v", err)
+	}
+	defer func() { _ = first.Close() }()
+	if !first.Next() {
+		t.Fatalf("first rows: %v", first.Err())
+	}
+
+	f.restart() // the broker restarts while the first rows are still open
+
+	second, err := st.Query(int64(2))
+	if err != nil {
+		t.Fatalf("Query with arguments while rows are open after a reconnect: got %v, want success", err)
+	}
+	defer func() { _ = second.Close() }()
+	if !second.Next() {
+		t.Fatalf("second rows: %v", second.Err())
+	}
+
+	got := sessionLog(f.entries(), "s2")
+	want := []string{
+		"s2 PREPARE SELECT v FROM t WHERE k = ?",
+		"s2 EXECUTE SELECT v FROM t WHERE k = ?",
+	}
+	if len(got) < len(want) || strings.Join(got[:len(want)], "\n") != strings.Join(want, "\n") {
+		t.Fatalf("new session received %q, want it to start with %q", got, want)
+	}
+}
