@@ -436,8 +436,24 @@ db.QueryRow("SELECT content FROM docs WHERE id = ?", 1).Scan(&content)
 ```
 
 > **Limitation**: the CAS request that reads LOB data through a locator is not
-> implemented, so the driver cannot return the content. See
-> [#115](https://github.com/cubrid-lab/cubrid-go/issues/115).
+> implemented, so scanning a `BLOB` or `CLOB` column cannot return its
+> content. See [#115](https://github.com/cubrid-lab/cubrid-go/issues/115).
+
+To read the content now, convert it on the server in the query. CUBRID's
+`CLOB_TO_CHAR()` returns a CLOB's content as a character string and
+`BLOB_TO_BIT()` returns a BLOB's content as `BIT VARYING`; the driver decodes
+both as ordinary values (`string` and `[]byte`). The driver's tests do not
+cover this conversion, and the value is limited to the maximum length of the
+target type.
+
+```go
+// body is a CLOB column
+var text string
+db.QueryRow("SELECT CLOB_TO_CHAR(body) FROM docs WHERE id = ?", 1).Scan(&text)
+
+var raw []byte
+db.QueryRow("SELECT BLOB_TO_BIT(content) FROM docs WHERE id = ?", 1).Scan(&raw)
+```
 
 ### SET/MULTISET/SEQUENCE columns
 
