@@ -118,8 +118,9 @@ failing cleanup `DROP` fails the test.
 
 ### Fuzz Tests
 
-`FuzzParseReplies` in `malformed_reply_test.go` feeds arbitrary bytes to every
-CAS reply parser. No parser may panic, and every error must be either a
+`FuzzParseReplies` in `malformed_reply_test.go` feeds arbitrary bytes to each
+CAS reply parser that returns an error (the 4-byte broker handshake reply read
+by `ParseClientInfoExchange` is not covered). No parser may panic, and every error must be either a
 malformed-reply error or an error that the server reported. Its seed inputs run
 as ordinary test cases with `go test -short ./...`, so CI checks them on every
 pull request without running the fuzzer itself.
