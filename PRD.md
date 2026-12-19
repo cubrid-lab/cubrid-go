@@ -48,7 +48,7 @@ flowchart TD
     R --> C2[packet.go\nPacketWriter / PacketReader big-endian binary codec]
     R --> C3[protocol.go\nHigh-level packet builders and parsers]
     R --> C4[errors.go\nCubridError, IntegrityError, ProgrammingError]
-    R --> C5[types.go\nClient-side parameter interpolation]
+    R --> C5[types.go\nValue formatting for logs]
     R --> C6[conn.go\nTCP connection + broker handshake]
     R --> C7[stmt.go\ndatabase/sql Stmt PrepareAndExecute]
     R --> C8[rows.go\ndatabase/sql Rows lazy server-side cursor]
@@ -143,7 +143,7 @@ cubrid-go speaks CUBRID's CAS (Client Application Server) protocol directly over
 | Broker port 0 handling | Reuse broker connection when `newPort == 0` |
 | `recv()` missing CAS_INFO | Read `dataLen + SizeCASInfo` bytes |
 | Statement type constants wrong | SELECT=21, INSERT=20, UPDATE=22, DELETE=23 |
-| Server-side bind params fail | Switched to client-side SQL interpolation; later traced to the EXECUTE request layout (values sent in the parameter-mode argument) and fixed for prepared statements (#110) |
+| Server-side bind params fail | Switched to client-side SQL interpolation; later traced to the EXECUTE request layout (values sent in the parameter-mode argument) and fixed; all arguments are bound since #110/#142 |
 | `fetchLastInsertID` returns 0 | Changed to `SELECT LAST_INSERT_ID()` |
 
 ---
@@ -206,15 +206,16 @@ CGO introduces build complexity — cross-compilation breaks, Docker images need
 toolchains, and many CI environments don't have CUBRID C libraries. Pure Go means
 `go get` works everywhere with zero additional setup.
 
-### 8.2 Why Client-side Parameter Interpolation
+### 8.2 Parameter Binding (formerly Client-side Interpolation)
 
 CUBRID's CAS protocol supports server-side parameter binding, but early testing
 failed. That failure was the driver's EXECUTE request: it sent the values in the
 parameter-mode argument instead of after the fixed arguments, so the server saw
 no values (CAS_ER_NUM_BIND). With the layout corrected and checked against CUBRID
 11.4 (`TestBindWireProbeIntegration`), prepared statements bind their values
-(#110). Direct queries with arguments still use client-side interpolation, because
-`PREPARE_AND_EXECUTE` cannot carry bound values; moving them to binding is #142.
+(#110), and direct queries with arguments prepare a handle of their own and bind
+too (#142), because `PREPARE_AND_EXECUTE` cannot carry bound values. No execution
+path interpolates; `InterpolateArgs`/`FormatValue` remain for logging.
 
 ### 8.3 Why GORM Dialector in Same Repo, Separate Module
 
