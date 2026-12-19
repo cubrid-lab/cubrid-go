@@ -16,6 +16,10 @@ func (c *conn) restoreIsolationLocked(level int32) error {
 	if c.timeout > 0 {
 		_ = c.setSocketDeadline(time.Now().Add(c.timeout))
 		defer func() { _ = c.setSocketDeadline(time.Time{}) }()
+	} else {
+		// With timeout=0 this exchange is unbounded; drop any deadline left
+		// over from END_TRAN's readTimeout so it cannot cut this one short.
+		_ = c.setSocketDeadline(time.Time{})
 	}
 	resp, err := c.roundTrip(writeSetDbParameter(dbParamIsolationLevel, level, c.casInfo))
 	if err != nil {
