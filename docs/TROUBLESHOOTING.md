@@ -426,7 +426,7 @@ where the server stores the object, not the stored bytes. Nothing in the value
 marks it as a locator, so do not treat it as the column's content.
 
 ```go
-// Writing a []byte parameter (sent as a hex literal)
+// Writing a []byte parameter (bound as a BIT VARYING value)
 data := []byte("Hello, CUBRID!")
 db.Exec("INSERT INTO docs (content) VALUES (?)", data)
 
