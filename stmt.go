@@ -336,8 +336,12 @@ func (c *conn) prepareAndExecuteBoundLocked(query string, args []driver.Value) (
 	}
 	res, err := ParseExecute(resp, pr.Columns, pr.StatementType, c.protoVer)
 	if err != nil {
+		// Retire the session first when the reply was malformed: the release
+		// below is then skipped, so a CAS that stopped answering cannot hold
+		// the connection lock waiting for the CLOSE_REQ reply.
+		err = c.replyErr(err)
 		c.closeQueryHandle(h.handle, h.generation)
-		return boundHandle{}, nil, c.replyErr(err)
+		return boundHandle{}, nil, err
 	}
 	return h, res, nil
 }

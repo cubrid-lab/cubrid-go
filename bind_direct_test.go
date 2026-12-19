@@ -191,6 +191,35 @@ func TestDirectExecServerErrorIsNotRetried(t *testing.T) {
 	}
 }
 
+// TestDirectExecMalformedReplyRetiresBeforeCleanup verifies that a malformed
+// EXECUTE reply retires the connection and returns its error at once. The
+// driver must not first send CLOSE_REQ for the temporary handle: with a CAS
+// that has stopped answering, that extra wait would hold the connection lock
+// and keep the error from ever being returned.
+func TestDirectExecMalformedReplyRetiresBeforeCleanup(t *testing.T) {
+	f := newFakeCAS(t)
+	f.rewrite = func(fc byte, reply []byte) []byte {
+		if fc == FuncExecute {
+			return truncatedBody(reply, 1)
+		}
+		return reply
+	}
+	dc, err := (&Driver{}).Open(f.dsn())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	c := dc.(*conn)
+	defer func() { _ = c.Close() }()
+	_, err = c.ExecContext(context.Background(), "UPDATE t SET v = ?", []driver.NamedValue{{Ordinal: 1, Value: int64(1)}})
+	assertMalformed(t, err)
+	if c.IsValid() {
+		t.Fatal("connection still valid after a malformed EXECUTE reply")
+	}
+	if n := countEntries(f, "CLOSE_REQ"); n != 0 {
+		t.Fatalf("%d CLOSE_REQ requests after a malformed EXECUTE reply, want none: %q", n, f.entries())
+	}
+}
+
 // TestDirectExecLostReplyIsNotReplayed verifies the safety rule for a
 // request that may have run: when the session dies after EXECUTE was sent
 // and before its reply, the error is not driver.ErrBadConn, so database/sql
@@ -237,6 +266,10 @@ func TestDirectPathsRetireConnOnCancel(t *testing.T) {
 			}
 			c := dc.(*conn)
 			defer func() { _ = c.Close() }()
+			// Runs before Close: ending the server's sockets releases the held
+			// EXECUTE, so a regression fails with its message instead of Close
+			// waiting on the connection lock until the package times out.
+			defer f.restart()
 			arrived := holdFirst(t, f, FuncExecute)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
