@@ -149,7 +149,7 @@ func main() {
 ## DSN Format
 
 ```
-cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s]
+cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&readTimeout=0]
 ```
 
 | Parameter    | Default     | Description                         |
@@ -160,7 +160,8 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s]
 | `user`       | `""`        | Database user                       |
 | `password`   | `""`        | Database password                   |
 | `autocommit` | `true`      | Enable/disable auto-commit          |
-| `timeout`    | `30s`       | Connection timeout ([Go duration](https://pkg.go.dev/time#ParseDuration)) |
+| `timeout`    | `30s`       | Timeout for connecting, the session check and the reconnect handshake ([Go duration](https://pkg.go.dev/time#ParseDuration)); `0` disables it |
+| `readTimeout` | `0` (no bound) | Wait limit for `FETCH`, `Commit` and `Rollback` replies, which take no context; set it above your slowest commit or rollback |
 
 **Examples**:
 
@@ -248,7 +249,7 @@ Measure under production-like load and adjust from there. If requests begin queu
 |:--------|:-------|:------|
 | Pure TCP (no shared library) | ✅ | No CGO; the driver module requires only the standard library |
 | `database/sql` driver | ✅ | Full interface |
-| Parameterized queries (`?`) | ✅ | Client-side interpolation |
+| Parameterized queries (`?`) | ✅ | Values are bound, never interpolated ([details](docs/API_REFERENCE.md#parameter-binding)) |
 | Transactions (`Begin/Commit/Rollback`) | ✅ | |
 | GORM dialector | ✅ | Models, migrations, CRUD; separate module `github.com/cubrid-lab/cubrid-go/dialector` |
 | GORM AutoMigrate | ✅ | Create tables, add columns |
@@ -265,39 +266,23 @@ Measure under production-like load and adjust from there. If requests begin queu
 
 ### Go → CUBRID (Parameters)
 
-| Go Type | CUBRID Literal | Example |
-|:--------|:---------------|:--------|
+Arguments are sent as bound values next to the SQL, for prepared statements
+and for direct `db.Query`/`db.Exec` calls alike; the SQL text is never
+rewritten, so quotes, backslashes and the server's `no_backslash_escapes`
+setting do not affect them. A value the driver cannot bind is an error; it is
+never interpolated instead.
+
+| Go Type | Bound as | Notes |
+|:--------|:---------|:------|
 | `nil` | `NULL` | |
-| `bool` | `0` / `1` | CUBRID has no BOOLEAN |
-| `int64` | Integer | `42` |
-| `float64` | Float | `3.14` |
-| `string` | `'escaped'` | Escaped per the connection's negotiated `no_backslash_escapes` mode (see below) |
-| `[]byte` | `X'cafe'` | Hex-encoded |
-| `time.Time` | `DATETIME'...'` | Millisecond precision |
+| `bool` | `SMALLINT` 1 / 0 | CUBRID has no BOOLEAN |
+| `int64` | `BIGINT` | |
+| `float64` | `DOUBLE` | NaN and infinities are rejected (`*cubrid.ProgrammingError`) |
+| `string` | `STRING` | Stored as given; for exact decimals pass a string such as `"123.4500"` |
+| `[]byte` | `BIT VARYING` | An empty slice stores `X''` |
+| `time.Time` | `DATETIME` | UTC, millisecond precision, years 1–9999 |
 
-#### String escaping and `no_backslash_escapes`
-
-Float parameters must be finite. NaN and infinities return a client-side
-`*cubrid.ProgrammingError` rather than producing a SQL literal.
-
-String parameters are interpolated as SQL string literals, so they must be
-escaped according to the server's `no_backslash_escapes` system parameter. The
-driver negotiates this once per physical connection (on the first parameterized
-query) by probing with `SELECT CHAR_LENGTH('\\')` and caches the result:
-
-- **`no_backslash_escapes=yes`** (the CUBRID default): a backslash is an
-  ordinary character; only the single quote is doubled (`'` → `''`).
-- **`no_backslash_escapes=no`**: backslash-escape processing is active, so the
-  backslash is doubled and CR/LF are backslash-escaped in addition to doubling
-  the single quote.
-
-If the mode cannot be determined, the driver returns an error rather than
-guessing, because an incorrect mode would silently corrupt string data.
-
-> **Binary data**: a `string` parameter containing a NUL (`0x00`) or Ctrl-Z
-> (`0x1A`) byte is rejected — CUBRID cannot represent these safely inside a
-> string literal. Pass such values as a `[]byte` parameter (encoded as `X'..'`)
-> instead.
+See [Parameter Binding](docs/API_REFERENCE.md#parameter-binding) for details.
 
 ### CUBRID → Go (Results)
 

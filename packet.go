@@ -170,7 +170,7 @@ func (w *PacketWriter) addNull() {
 // addDatetime writes a length-prefixed datetime value (7 x int16 = 14 bytes).
 func (w *PacketWriter) addDatetime(t time.Time) {
 	w.writeInt(SizeDatetime)
-	w.writeShort(int16(t.Year()))             // #nosec G115 -- CUBRID DATE/DATETIME years are 1..9999 and fit int16; internal callers never pass caller-supplied times (the driver interpolates time.Time args into SQL client-side); this writer is unexported
+	w.writeShort(int16(t.Year()))             // #nosec G115 -- CUBRID DATE/DATETIME years are 1..9999 and fit int16; addBindValue, the only caller with caller-supplied times, rejects a year outside 1..9999 before calling this unexported writer
 	w.writeShort(int16(t.Month()))            // #nosec G115 -- time.Time.Month() is 1..12
 	w.writeShort(int16(t.Day()))              // #nosec G115 -- time.Time.Day() is 1..31
 	w.writeShort(int16(t.Hour()))             // #nosec G115 -- time.Time.Hour() is 0..23

@@ -3,8 +3,6 @@ package cubrid
 import (
 	"database/sql/driver"
 	"errors"
-	"net"
-	"strings"
 	"testing"
 )
 
@@ -92,76 +90,5 @@ func TestInterpolateArgsDefaultsToLiteralBackslashMode(t *testing.T) {
 	}
 	if got != `UPDATE t SET p = 'C:\x'` {
 		t.Fatalf("unexpected SQL: %q", got)
-	}
-}
-
-// ─── Negotiation over the wire ──────────────────────────────────────────────
-
-func scriptProbe(t *testing.T, server net.Conn, charLength int32) {
-	t.Helper()
-	consumeOneRequest(t, server)
-	_, _ = server.Write(probeResponsePacket(charLength))
-	// The probe closes its server-side query handle.
-	consumeOneRequest(t, server)
-	_, _ = server.Write(simpleResponsePacket(0))
-}
-
-func TestEnsureStringEscapeModeNegotiatesLiteral(t *testing.T) {
-	client, server := net.Pipe()
-	defer server.Close()
-
-	c := &conn{socket: client, autoCommit: true, protoVer: ProtoVersion}
-	c.casInfo[0] = 1 // ACTIVE – prevent checkReconnect from triggering
-
-	go scriptProbe(t, server, 2)
-
-	if err := c.ensureStringEscapeModeLocked(); err != nil {
-		t.Fatalf("ensureStringEscapeModeLocked error: %v", err)
-	}
-	if c.stringEscapeMode != stringEscapeModeLiteralBackslash {
-		t.Fatalf("expected literal-backslash mode, got %v", c.stringEscapeMode)
-	}
-
-	// A second call must be a no-op (cached) and issue no further requests.
-	if err := c.ensureStringEscapeModeLocked(); err != nil {
-		t.Fatalf("second ensureStringEscapeModeLocked error: %v", err)
-	}
-}
-
-func TestEnsureStringEscapeModeNegotiatesBackslashEscapes(t *testing.T) {
-	client, server := net.Pipe()
-	defer server.Close()
-
-	c := &conn{socket: client, autoCommit: true, protoVer: ProtoVersion}
-	c.casInfo[0] = 1
-
-	go scriptProbe(t, server, 1)
-
-	if err := c.ensureStringEscapeModeLocked(); err != nil {
-		t.Fatalf("ensureStringEscapeModeLocked error: %v", err)
-	}
-	if c.stringEscapeMode != stringEscapeModeBackslashEscapes {
-		t.Fatalf("expected backslash-escape mode, got %v", c.stringEscapeMode)
-	}
-}
-
-func TestEnsureStringEscapeModeRejectsUnexpectedProbeResult(t *testing.T) {
-	client, server := net.Pipe()
-	defer server.Close()
-
-	c := &conn{socket: client, autoCommit: true, protoVer: ProtoVersion}
-	c.casInfo[0] = 1
-
-	go scriptProbe(t, server, 3)
-
-	err := c.ensureStringEscapeModeLocked()
-	if err == nil {
-		t.Fatalf("expected error for unexpected probe result")
-	}
-	if !strings.Contains(err.Error(), "no_backslash_escapes") {
-		t.Fatalf("unexpected error message: %v", err)
-	}
-	if c.stringEscapeMode != stringEscapeModeUnknown {
-		t.Fatalf("mode must stay unknown after a failed probe, got %v", c.stringEscapeMode)
 	}
 }

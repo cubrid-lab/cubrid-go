@@ -74,12 +74,13 @@ the reply. Every path that can send a request or reconnect holds it:
 
 | Entry point | Can reconnect | Holds `conn.mu` | Cancel watcher |
 |:--|:--|:--|:--|
-| `conn.QueryContext`, `conn.ExecContext` (including the escaping-mode probe, `LAST_INSERT_ID()` lookup and handle cleanup inside them) | yes | yes | yes |
+| `conn.QueryContext`, `conn.ExecContext` (including the `PREPARE` and `EXECUTE` of a call with arguments, the `LAST_INSERT_ID()` lookup and handle cleanup inside them) | yes | yes | yes |
 | `conn.Ping` | yes | yes | yes |
-| `conn.PrepareContext`, `stmt.ExecContext`, `stmt.QueryContext` (including the escaping-mode probe, `LAST_INSERT_ID()` lookup and handle cleanup inside them) | yes | yes | yes |
+| `conn.PrepareContext`, `stmt.ExecContext`, `stmt.QueryContext` (including preparing a statement again, the `LAST_INSERT_ID()` lookup and handle cleanup inside them) | yes | yes | yes |
 | `conn.Prepare`, `stmt.Exec`, `stmt.Query` (context-free forms, which `database/sql` does not call), `conn.ServerVersion`, `stmt.Close` | yes | yes | no |
-| `rows.Next` (when it fetches more rows), `rows.Close` (when the rows own their handle), and either of them when it sends a closed statement's deferred `CLOSE_REQ` | yes | yes | no |
-| `tx.Commit`, `tx.Rollback` | yes | yes | no |
+| `rows.Next` (when it fetches more rows) | yes | yes | yes (the query's context, and the DSN `readTimeout` when set) |
+| `rows.Close` (when the rows own their handle), and `rows.Next` or `rows.Close` when it sends a closed statement's deferred `CLOSE_REQ` | yes | yes | no |
+| `tx.Commit`, `tx.Rollback` | yes | yes | no (`END_TRAN` is bounded by the DSN `readTimeout` when set) |
 | `conn.Begin`, `conn.BeginTx` | no (nothing is sent) | yes (`BeginTx` rejects unsupported options before it takes the lock) | no |
 | `conn.IsValid` (`driver.Validator`; reads `closed` so `database/sql` drops a retired connection instead of pooling it) | no (nothing is sent) | yes | no |
 | `conn.Close` | no | yes | no |
@@ -93,12 +94,12 @@ the reply. Every path that can send a request or reconnect holds it:
 | `casInfo` (CAS status, including in/out of transaction) | `connect`, every reply, `CHECK_CAS` | `conn.mu` |
 | `closed` | `Close`, `retireTransport`, an interrupted probe | `conn.mu`, or before `Driver.Open` returns the connection (`retireTransport` on a failed handshake) |
 | `autoCommit` | `Begin`, `BeginTx`, `Commit`, `Rollback` | `conn.mu` |
-| `protoVer`, `stringEscapeMode` | `connect`, first parameterized execution | `conn.mu` |
+| `protoVer` | `connect` | `conn.mu` |
 | `reqCtx`, `reqDeadline` (running request) | start and end of `QueryContext`, `ExecContext`, `PrepareContext`, `stmt.ExecContext`, `stmt.QueryContext`, `BeginTx`, `Ping` | `conn.mu` |
 | `canceled` (sticky cancellation of the running request) | cancel watcher; cleared when the watcher stops | atomic |
-| host, port, credentials, `timeout` | `Driver.Open` | not changed after `Open` |
-| `stmt.closed`, `stmt.queryHandle`, `stmt.openRows` (rows that may still fetch with the statement's handle) | `stmt.Close`, `stmt.Query`, and `rows.Next`/`rows.Close` when they stop using the handle | `conn.mu` |
-| statement SQL, type, columns, `generation` | `conn.Prepare` | not changed after `Prepare` |
+| host, port, credentials, `timeout`, `readTimeout` | `Driver.Open` | not changed after `Open` |
+| `stmt.closed`, `stmt.queryHandle`, `stmt.openRows` (rows that may still fetch with the statement's handle); `stmt.generation`, `stmt.stmtType`, `stmt.bindCount`, `stmt.columns` | `stmt.Close`, `stmt.Query`, `stmt.Exec` (which prepare the statement again when the server no longer has a valid plan for it), and `rows.Next`/`rows.Close` when they stop using the handle | `conn.mu` |
+| statement SQL (`query`) | `conn.Prepare` | not changed after `Prepare` |
 | `rows` buffer, offsets, `closed`, `queryHandle`, `stmt` | `rows.Next`, `rows.Close` | the caller (`database/sql` connection lock) |
 
 ### The cancel watcher
@@ -146,10 +147,11 @@ Executing the statement again while such rows are open has the same root:
 `EXECUTE` on the prepared handle makes the CAS replace the cursor those rows
 fetch from, and on CUBRID 11.2 they went on to read the new result from
 their own offset, with no error. While rows from a statement can still
-fetch, `stmt.Query` and `stmt.Exec` without arguments therefore run the
-statement's SQL with `PREPARE_AND_EXECUTE`, which gives the new execution
-its own handle, as they always do with arguments. Each result set reads its
-own rows.
+fetch, `stmt.Query` and `stmt.Exec` therefore give the new execution a
+handle of its own: without arguments they run the statement's SQL with
+`PREPARE_AND_EXECUTE`; with arguments they prepare it again and run that
+handle with the values bound, because `PREPARE_AND_EXECUTE` cannot carry
+bound values. Each result set reads its own rows.
 
 ## Known limitations
 
@@ -162,16 +164,35 @@ expect:
   retires the connection, which `database/sql` then closes instead of
   reusing. A reply that has already arrived wins over a later cancellation:
   the call returns its result, and if the cancellation interrupts the
-  cleanup that follows (releasing a `PREPARE_AND_EXECUTE` handle, the
+  cleanup that follows (releasing the handle a direct query or execution
+  opened for itself, the
   `LAST_INSERT_ID()` lookup), the connection is retired so the handle is not
   left on a pooled session, and a failed lookup is reported by
-  `Result.LastInsertId` rather than by `Exec`. Fetching more rows (`Rows.Next`), `Commit` and `Rollback` take no
-  context and have no deadline of their own: the `timeout` DSN
-  option bounds only a reconnect handshake and the `CHECK_CAS` probe before
-  them. A CAS that stops answering mid-request can block them, holding their
-  connection, and canceling the context passed to `database/sql` does not
-  interrupt them. Tracked by
-  [#87](https://github.com/cubrid-lab/cubrid-go/issues/87).
+  `Result.LastInsertId` rather than by `Exec`.
+- Fetching more rows (`Rows.Next` when its buffered rows run out) honors the
+  context the query ran with, which `database/sql` keeps watching for the
+  life of the rows: if the context has already ended, no `FETCH` is sent and
+  `Next` returns the context's error; if it ends while the `FETCH` reply is
+  outstanding, `Next` returns the context's error and the connection is
+  retired. When the DSN sets `readTimeout` (off by default), each `FETCH` is also
+  bounded by it: without a reply in time, `Next` returns an error that names
+  the timeout and the connection is retired. With `readTimeout` set, rows from
+  a query without a deadline cannot hold their connection forever; without
+  it, only the query's context ends a `FETCH` that gets no reply. A `FETCH`
+  from `tx.Query` (which uses `context.Background()`) does not stop when the
+  transaction's own context ends; pass that context to `tx.QueryContext` if
+  you want it to.
+- `Commit` and `Rollback` take no context, and `database/sql` also calls
+  `Rollback` on its own goroutine when the transaction's context ends. Their
+  `END_TRAN` request is bounded by the DSN `readTimeout` when it is set. If the reply does not
+  arrive in time (or arrives cut short), whether the transaction committed
+  is unknown: the call returns an `*OperationalError` that says the outcome
+  is unknown, never success and never `driver.ErrBadConn`, and the
+  connection is retired. Check the data before you retry a transaction
+  after such an error. Without `readTimeout` (the default), `FETCH` (without a context
+  deadline) and `END_TRAN` are unbounded; set it above the slowest commit
+  or rollback you expect. Closing rows that own their handle
+  (`CLOSE_REQ`) is not bounded yet.
 - A statement closed while rows from it are open keeps its server handle,
   one of the CAS's limited query entries, until those rows are closed or
   have read their last row. `database/sql` closes its `Rows` when they are

@@ -40,13 +40,14 @@ func (d *Driver) Open(dsn string) (driver.Conn, error) {
 		return nil, err
 	}
 	c := &conn{
-		host:       cfg.host,
-		port:       cfg.port,
-		database:   cfg.database,
-		user:       cfg.user,
-		password:   cfg.password,
-		timeout:    cfg.timeout,
-		autoCommit: cfg.autoCommit,
+		host:        cfg.host,
+		port:        cfg.port,
+		database:    cfg.database,
+		user:        cfg.user,
+		password:    cfg.password,
+		timeout:     cfg.timeout,
+		readTimeout: cfg.readTimeout,
+		autoCommit:  cfg.autoCommit,
 
 		defaultAutoCommit: cfg.autoCommit,
 	}
@@ -63,17 +64,20 @@ func (d *Driver) Open(dsn string) (driver.Conn, error) {
 
 // config holds parsed DSN parameters.
 type config struct {
-	host       string
-	port       int
-	database   string
-	user       string
-	password   string
-	timeout    time.Duration
-	autoCommit bool
+	host     string
+	port     int
+	database string
+	user     string
+	password string
+	timeout  time.Duration
+	// readTimeout bounds the wait for a reply to a request that takes no
+	// context (FETCH, Commit, Rollback). 0, the default, means no bound.
+	readTimeout time.Duration
+	autoCommit  bool
 }
 
 // parseDSN parses a CUBRID DSN URL:
-// cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s]
+// cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&readTimeout=0]
 func parseDSN(dsn string) (*config, error) {
 	u, err := url.Parse(dsn)
 	if err != nil {
@@ -151,6 +155,13 @@ func parseDSN(dsn string) (*config, error) {
 			return nil, errors.New("cubrid: invalid timeout: not a duration such as 30s")
 		}
 		cfg.timeout = d
+	}
+	if v := q.Get("readTimeout"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return nil, errors.New("cubrid: invalid readTimeout: not a duration such as 30s")
+		}
+		cfg.readTimeout = d
 	}
 
 	if cfg.database == "" {

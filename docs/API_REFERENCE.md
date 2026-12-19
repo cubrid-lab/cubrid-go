@@ -53,7 +53,7 @@ The registered driver name is `"cubrid"`.
 ## DSN Format
 
 ```
-cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s]
+cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&readTimeout=0]
 ```
 
 ### Parameters
@@ -66,7 +66,8 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s]
 | `port`       | `int`      | `33000`     | CUBRID broker port                                     |
 | `database`   | `string`   | *(required)* | Target database name                                  |
 | `autocommit` | `bool`     | `true`      | Enable auto-commit mode                                |
-| `timeout`    | `duration` | `30s`       | Connection timeout ([Go duration](https://pkg.go.dev/time#ParseDuration) format) |
+| `timeout`    | `duration` | `30s`       | Connection timeout ([Go duration](https://pkg.go.dev/time#ParseDuration) format). Also bounds the session check before a request, the handshake when the connection reconnects and the isolation-level restore after a transaction; `0` disables the bound |
+| `readTimeout` | `duration` | `0` (no bound) | How long to wait for the reply to a request that takes no context: each request for more rows (`FETCH`), `Commit` and `Rollback`. Like the read timeout of other Go database drivers it is off by default; set it above your slowest commit or rollback, because a reply that does not arrive in time retires the connection and leaves the outcome unknown |
 
 ### DSN Examples
 
@@ -101,6 +102,7 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s]
 | Port number outside 1–65535 | `cubrid: invalid port: value out of range (must be between 1 and 65535)` |
 | Invalid `autocommit` value | `cubrid: invalid autocommit: invalid syntax` |
 | Invalid `timeout` value | `cubrid: invalid timeout: not a duration such as 30s` |
+| Invalid `readTimeout` value | `cubrid: invalid readTimeout: not a duration such as 30s` |
 | Missing database name | `cubrid: database name is required in DSN` |
 
 These errors do not include the password. Only the wrong-scheme error quotes
@@ -122,8 +124,8 @@ Error chains: the invalid URL error does not wrap the `*url.Error` from
 `net/url`, because that error and its reason can repeat parts of the DSN;
 `errors.As` with a `*url.Error` target returns false. The port and
 `autocommit` errors wrap `strconv.ErrRange` and `strconv.ErrSyntax` but no
-longer a `*strconv.NumError`, which quotes the value. The `timeout` error
-wraps no error.
+longer a `*strconv.NumError`, which quotes the value. The `timeout` and `readTimeout` errors
+wrap no error.
 
 ---
 
@@ -186,6 +188,13 @@ if err := rows.Err(); err != nil {
     log.Fatal(err)
 }
 ```
+
+> **Fetching more rows:** `rows.Next()` reads rows in blocks; when a block
+> runs out it asks the server for the next one (`FETCH`). That request honors
+> the context passed to `db.QueryContext` (canceling it, or reaching its
+> deadline, ends iteration with the context's error) and, when the DSN sets
+> `readTimeout`, is bounded by it. An interrupted `FETCH` retires the connection. See
+> [Concurrency](CONCURRENCY.md).
 
 Query a single row:
 
@@ -295,7 +304,7 @@ if err := tx.Commit(); err != nil {
 }
 ```
 
-> **Behavior**: `Begin()` sets `autoCommit = false`. After `Commit()` or `Rollback()`, auto-commit is restored to the value configured in the DSN (`autocommit`, default `true`). If the CAS rejects the end-of-transaction request, the connection is discarded instead of returned to the pool, because its transaction state is unknown.
+> **Behavior**: `Begin()` sets `autoCommit = false`. After `Commit()` or `Rollback()`, auto-commit is restored to the value configured in the DSN (`autocommit`, default `true`). If the CAS rejects the end-of-transaction request, the connection is discarded instead of returned to the pool, because its transaction state is unknown. `Commit()` and `Rollback()` take no context; the end-of-transaction request is bounded by the DSN `readTimeout` when it is set (the default is no bound). If its reply does not arrive in time, the call returns an `*OperationalError` saying the outcome is unknown (the transaction may or may not have committed; it is never reported as a success or as `driver.ErrBadConn`), and the connection is discarded.
 
 > **`sql.TxOptions`**: `db.BeginTx` (and `sql.Conn.BeginTx`) honor `Isolation: sql.LevelReadCommitted` and `sql.LevelRepeatableRead`. The driver reads the session's isolation level, sets the requested one for the transaction (nothing is set if the session already has it) and puts the previous level back when the transaction ends. `nil` options, the zero value and `sql.LevelDefault` keep the session's level. These return an error before anything is sent: any other level (`cubrid: driver does not support isolation level Serializable`, and likewise for read uncommitted, write committed, snapshot and linearizable; CUBRID 11.x serializable behaves as repeatable read, so it is rejected rather than weakened) and `ReadOnly: true` (`cubrid: driver does not support read-only transactions`). With `autocommit=false`, a non-default level is also refused while statements run outside a transaction have left one open (`cubrid: cannot set the isolation level while the session has an open transaction; commit or roll back first`); commit or roll back first. If the CAS rejects the new level, `BeginTx` returns its error and no transaction starts. If putting the previous level back fails after `Commit` or `Rollback` (or gets no reply within the DSN `timeout`), the call still returns the transaction's own result, and the connection is discarded instead of returned to the pool. If the CAS session is replaced (reconnect) before the transaction's first statement, the requested level is set again on the new session; if that fails, the statement is not sent, it returns an error and the connection is discarded.
 
@@ -355,28 +364,102 @@ db.Query("SELECT * FROM t WHERE col1 = ? AND col2 = ?", val1, val2)
 
 ### How It Works
 
-Parameters are interpolated **client-side** into the SQL string before sending to the server. The driver:
+Arguments are always sent **bound**, next to the SQL, never inside it; the SQL
+text is never rewritten.
 
-1. Splits the SQL on `?` placeholders
-2. Converts each Go value to a CUBRID SQL literal via `FormatValue()`
-3. Concatenates the parts into a complete SQL string
-4. Sends the interpolated SQL via `PREPARE_AND_EXECUTE` (FC=41)
+- **Prepared statements** (`db.Prepare`, `tx.Prepare`, `conn.PrepareContext`):
+  `Prepare` sends `PREPARE` (FC=2) once; every `Exec` and `Query` sends
+  `EXECUTE` (FC=3) on that server handle with the arguments as typed values,
+  so the statement is compiled once. While rows from the statement are still
+  open, that handle is in use by the rows, so a further call prepares a
+  separate temporary handle (`PREPARE` then `EXECUTE`) and releases it with
+  its result; the statement is then compiled again for that call.
+- **Direct queries with arguments** (`db.Query`, `db.Exec`, `tx.Exec` and the
+  like, without `Prepare`): the SQL is prepared as a handle of its own,
+  executed once with the bound values, and the handle is released (by `Exec`
+  at once, by `Rows.Close` for a query). That is two round trips plus the
+  release, where interpolation used one `PREPARE_AND_EXECUTE` (FC=41), which
+  cannot carry bound values. To run the same SQL many times, prepare it.
+- **Without arguments**, a direct query is sent as is with
+  `PREPARE_AND_EXECUTE`.
 
-> **Security Note**: String values are escaped (single quotes doubled, backslashes escaped) to prevent SQL injection. However, client-side interpolation means the driver is responsible for escaping — not the database server. Always use parameterized queries; never concatenate user input into SQL strings.
+Quotes, backslashes, NUL and Ctrl-Z bytes in a string need no escaping, and
+the server's `no_backslash_escapes` setting does not change a bound value.
 
-### Supported Value Types
+If a value cannot be bound, the call fails; the driver never falls back to
+interpolating it into the SQL. A value without a verified encoding (below) is
+rejected before anything is sent. A wrong argument count is rejected before
+the statement runs: for a prepared statement before anything is sent, for a
+direct call after `PREPARE` (whose handle is released) and before `EXECUTE`.
+A value the server cannot convert to the column type is refused by the server
+and nothing is stored.
 
-| Go Type | CUBRID Literal | Example |
-|:--------|:---------------|:--------|
-| `nil` | `NULL` | `NULL` |
-| `bool` | `0` or `1` | `true` → `1` |
-| `int64` | Integer literal | `42` → `42` |
-| `float64` | Float literal | `3.14` → `3.14` |
-| `string` | Escaped string | `"O'Brien"` → `'O''Brien'` |
-| `[]byte` | Hex literal | `[]byte{0xCA, 0xFE}` → `X'cafe'` |
-| `time.Time` | DATETIME literal | → `DATETIME'2024-01-15 09:30:00.000'` |
+> **Security Note**: Always pass user input as `?` arguments; never
+> concatenate it into SQL. Bound values cannot change the SQL.
 
-Unsupported types return an error: `cubrid: unsupported value type <T>`.
+### Bound Value Types
+
+| Go type | Sent as | Notes |
+|:--------|:--------|:------|
+| `nil` | `NULL` | |
+| `bool` | `SMALLINT` 1 or 0 | CUBRID has no BOOLEAN |
+| `int64` | `BIGINT` | Full range; the server rejects a value that does not fit the column |
+| `float64` | `DOUBLE` | NaN and infinities are rejected before anything is sent (`*cubrid.ProgrammingError`) |
+| `string` | `STRING` (UTF-8) | Stored as given, including quotes, backslashes and NUL bytes |
+| `[]byte` | `BIT VARYING` | An empty or nil slice is sent as an empty `STRING`, which stores `X''` and equals `X''`: the protocol reads an empty binary value as NULL |
+| `time.Time` | `DATETIME` | Converted to UTC, millisecond precision; a UTC year outside 1–9999 is rejected before anything is sent |
+
+`database/sql` converts other values first (`int`, `float32`, `driver.Valuer`
+and so on) to one of these. A value of any other type is an error before
+anything is sent: the driver never formats it as text. For exact decimals,
+pass a `string` such as `"12345678901234567890.0123456789"`; the server
+converts it to the column's `NUMERIC` type and rejects a value that does not
+fit. The server converts a bound value to the column type, and refuses what it
+cannot convert (for example an `int64` beyond `INTEGER`, or a time before 1970
+for `TIMESTAMP`) with an error instead of storing something else.
+
+The argument count must equal the number of `?` placeholders the server found
+when preparing; otherwise the call fails and no `EXECUTE` is sent. A call
+made while rows are still open prepares its temporary handle first and
+checks the count afterwards, so a `PREPARE` may already have been sent. The
+same holds for the next call after a failed re-prepare left the statement
+without a handle. A direct driver call with no arguments while rows are open
+sends `PREPARE_AND_EXECUTE` and does not run this count check.
+
+### Prepared Statement Lifetime
+
+- If the server reports that its plan for the handle is no longer valid
+  (`CAS_ER_STMT_POOLING`: after the table was altered or recreated, or after
+  the server refused to convert a bound value), the statement did not run;
+  the driver releases the handle, prepares the SQL again and executes it once
+  more. This retry applies to the statement's own reused handle. A call that
+  runs on a temporary handle (while rows are open) is not retried: if the plan
+  becomes invalid between its `PREPARE` and `EXECUTE`, the error is returned.
+  Any other error is returned and never repeated.
+- If the connection reconnected since `Prepare` (for example after a broker
+  restart), the handle belongs to the old session and is never sent; a call
+  that reuses the statement's own handle returns `driver.ErrBadConn` before
+  sending anything. The exception is a call with arguments made while rows
+  from the statement are still open: it prepares a temporary handle on the
+  current session, so it can succeed after a reconnect. What happens after
+  `driver.ErrBadConn` depends on how the statement was created. A statement
+  from `db.Prepare` is prepared again by `database/sql` on another connection.
+  A statement from `conn.PrepareContext` is pinned to its `sql.Conn`;
+  `database/sql` closes that connection and does not prepare the statement
+  elsewhere, so the caller must obtain a new connection and prepare the
+  statement again.
+- Running the statement again while rows from it are still open gives the new
+  execution a handle of its own, so the open rows keep reading their own
+  result.
+
+### `InterpolateArgs` and `FormatValue`
+
+The exported `InterpolateArgs` and `FormatValue` still format values as SQL
+literals, for logs and debugging (the GORM dialector's `Explain` uses them).
+They escape strings for the CUBRID default `no_backslash_escapes=yes` (single
+quotes doubled), reject NaN, infinities and strings containing NUL or Ctrl-Z,
+and are never used to execute SQL. Their output is not safe to execute
+against a server with `no_backslash_escapes=no`.
 
 ---
 
@@ -384,7 +467,8 @@ Unsupported types return an error: `cubrid: unsupported value type <T>`.
 
 ### Go → CUBRID SQL Literals
 
-Used when sending parameters to the server:
+Produced by `InterpolateArgs` and `FormatValue` for logging (the driver binds
+arguments instead; see [Parameter Binding](#parameter-binding)):
 
 | Go Type | CUBRID SQL | Notes |
 |:--------|:-----------|:------|
@@ -641,9 +725,9 @@ All messages use big-endian byte order. Framed responses follow this structure:
 |:-----|:-----|:--------|
 | 1 | `END_TRAN` | COMMIT or ROLLBACK |
 | 2 | `PREPARE` | Prepare a SQL statement |
-| 3 | `EXECUTE` | Execute a prepared statement |
+| 3 | `EXECUTE` | Execute a prepared statement, with bound values after its ten fixed arguments as (type, value) pairs |
 | 6 | `CLOSE_REQ_HANDLE` | Release a server-side handle |
 | 8 | `FETCH` | Fetch rows from a cursor |
 | 15 | `GET_DB_VERSION` | Get server version (used for Ping) |
 | 31 | `CON_CLOSE` | Close the connection |
-| 41 | `PREPARE_AND_EXECUTE` | Prepare + execute in one round-trip |
+| 41 | `PREPARE_AND_EXECUTE` | Prepare + execute in one round-trip; used only without arguments, as it cannot carry bound values |
