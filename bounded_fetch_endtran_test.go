@@ -162,6 +162,12 @@ var queryOpeners = map[string]func(ctx context.Context, c *conn) (driver.Rows, e
 	"conn.QueryContext": func(ctx context.Context, c *conn) (driver.Rows, error) {
 		return c.QueryContext(ctx, "SELECT v FROM t", nil)
 	},
+	// A direct query with arguments binds them through a temporary prepared
+	// statement; its rows must also stop a waiting FETCH when the query's
+	// context ends.
+	"conn.QueryContext with arguments": func(ctx context.Context, c *conn) (driver.Rows, error) {
+		return c.QueryContext(ctx, "SELECT v FROM t WHERE v = ?", []driver.NamedValue{{Ordinal: 1, Value: int64(1)}})
+	},
 	"stmt.QueryContext": func(ctx context.Context, c *conn) (driver.Rows, error) {
 		s, err := c.PrepareContext(context.Background(), "SELECT v FROM t")
 		if err != nil {

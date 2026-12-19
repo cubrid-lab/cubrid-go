@@ -354,6 +354,7 @@ func (c *conn) queryBoundLocked(ctx context.Context, query string, args []driver
 	}
 	return &rows{
 		conn:         c,
+		ctx:          ctx,
 		generation:   h.generation,
 		queryHandle:  h.handle,
 		columns:      h.prepared.Columns,
