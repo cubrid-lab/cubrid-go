@@ -154,12 +154,18 @@ func parseDSN(dsn string) (*config, error) {
 		if err != nil {
 			return nil, errors.New("cubrid: invalid timeout: not a duration such as 30s")
 		}
+		if d < 0 {
+			return nil, errors.New("cubrid: invalid timeout: must not be negative")
+		}
 		cfg.timeout = d
 	}
 	if v := q.Get("readTimeout"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil {
 			return nil, errors.New("cubrid: invalid readTimeout: not a duration such as 30s")
+		}
+		if d < 0 {
+			return nil, errors.New("cubrid: invalid readTimeout: must not be negative")
 		}
 		cfg.readTimeout = d
 	}

@@ -103,6 +103,7 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&rea
 | Invalid `autocommit` value | `cubrid: invalid autocommit: invalid syntax` |
 | Invalid `timeout` value | `cubrid: invalid timeout: not a duration such as 30s` |
 | Invalid `readTimeout` value | `cubrid: invalid readTimeout: not a duration such as 30s` |
+| Negative `timeout` or `readTimeout` | `cubrid: invalid timeout: must not be negative` (or `readTimeout`); use `0` for no bound |
 | Missing database name | `cubrid: database name is required in DSN` |
 
 These errors do not include the password. Only the wrong-scheme error quotes

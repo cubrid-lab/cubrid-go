@@ -328,3 +328,28 @@ func TestParseDSN_ReadTimeout(t *testing.T) {
 		t.Fatalf("parseDSN error %q leaks the password or wraps an error that quotes the value", err)
 	}
 }
+
+// A negative timeout or readTimeout must be rejected: every consumer only
+// acts on a positive value, so a negative one would silently turn the bound
+// off, the opposite of what the caller asked for.
+func TestParseDSN_RejectsNegativeTimeouts(t *testing.T) {
+	for _, opt := range []string{"timeout", "readTimeout"} {
+		for _, v := range []string{"-1s", "-5m", "-1ns"} {
+			_, err := parseDSN("cubrid://dba:s3cr3t-pass@localhost:33000/testdb?" + opt + "=" + v)
+			if err == nil {
+				t.Fatalf("%s=%s: parseDSN error = nil, want an error", opt, v)
+			}
+			if want := "cubrid: invalid " + opt + ": must not be negative"; err.Error() != want {
+				t.Fatalf("%s=%s: error %q, want %q", opt, v, err, want)
+			}
+			if strings.Contains(err.Error(), v) || strings.Contains(err.Error(), "s3cr3t-pass") {
+				t.Fatalf("%s=%s: error %q repeats the value or the password", opt, v, err)
+			}
+		}
+		for _, v := range []string{"0", "0s", "1ns", "30s"} {
+			if _, err := parseDSN("cubrid://dba@localhost:33000/testdb?" + opt + "=" + v); err != nil {
+				t.Fatalf("%s=%s: parseDSN: %v, want it accepted", opt, v, err)
+			}
+		}
+	}
+}
