@@ -116,6 +116,28 @@ tables named `go_test_<purpose>_<random hex>` with a plain `CREATE TABLE` and dr
 `t.Cleanup`; it never drops or reuses a pre-existing table (such as a fixed `go_test_basic`), and a
 failing cleanup `DROP` fails the test.
 
+### Fuzz Tests
+
+`FuzzParseReplies` in `malformed_reply_test.go` feeds arbitrary bytes to each
+CAS reply parser that returns an error (the 4-byte broker handshake reply read
+by `ParseClientInfoExchange` is not covered). No parser may panic, and every error must be either a
+malformed-reply error or an error that the server reported. Its seed inputs run
+as ordinary test cases with `go test -short ./...`, so CI checks them on every
+pull request without running the fuzzer itself.
+
+To search for new failing inputs, run the fuzzer locally for a bounded time.
+CI does not run this step:
+
+```bash
+go test -run '^$' -fuzz '^FuzzParseReplies$' -fuzztime 60s .
+```
+
+When the fuzzer finds a failing input, Go writes it to
+`testdata/fuzz/FuzzParseReplies/` and prints the command that reruns it, of the
+form `go test -run 'FuzzParseReplies/<file name>' .`. Commit that file together
+with the fix: from then on, `go test` runs it as a regression case on every pull
+request.
+
 ---
 
 ## Code Style
