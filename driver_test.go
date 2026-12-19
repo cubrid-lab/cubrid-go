@@ -297,3 +297,34 @@ func TestParseDSN_PortRange(t *testing.T) {
 		})
 	}
 }
+
+// readTimeout bounds the reply to FETCH, Commit and Rollback and is off by
+// default, like the I/O timeouts of other database/sql drivers. timeout keeps
+// its own meaning (connecting, the session probe and the reconnect handshake)
+// and its 30 second default.
+func TestParseDSN_ReadTimeout(t *testing.T) {
+	cfg, err := parseDSN("cubrid://dba@localhost:33000/testdb")
+	if err != nil {
+		t.Fatalf("parseDSN: %v", err)
+	}
+	if cfg.readTimeout != 0 || cfg.timeout != 30*time.Second {
+		t.Fatalf("defaults: readTimeout %v, timeout %v; want 0 and 30s", cfg.readTimeout, cfg.timeout)
+	}
+	cfg, err = parseDSN("cubrid://dba@localhost:33000/testdb?timeout=5s&readTimeout=90s")
+	if err != nil {
+		t.Fatalf("parseDSN: %v", err)
+	}
+	if cfg.readTimeout != 90*time.Second || cfg.timeout != 5*time.Second {
+		t.Fatalf("readTimeout %v, timeout %v; want 90s and 5s", cfg.readTimeout, cfg.timeout)
+	}
+	_, err = parseDSN("cubrid://dba:s3cr3t-pass@localhost:33000/testdb?readTimeout=90sec")
+	if err == nil {
+		t.Fatal("parseDSN error = nil, want invalid readTimeout error")
+	}
+	if got, want := err.Error(), "cubrid: invalid readTimeout: not a duration such as 30s"; got != want {
+		t.Fatalf("parseDSN error = %q, want %q", got, want)
+	}
+	if strings.Contains(err.Error(), "s3cr3t-pass") || errors.Unwrap(err) != nil {
+		t.Fatalf("parseDSN error %q leaks the password or wraps an error that quotes the value", err)
+	}
+}

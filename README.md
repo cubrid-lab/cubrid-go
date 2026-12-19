@@ -149,7 +149,7 @@ func main() {
 ## DSN Format
 
 ```
-cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s]
+cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&readTimeout=0]
 ```
 
 | Parameter    | Default     | Description                         |
@@ -160,7 +160,8 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s]
 | `user`       | `""`        | Database user                       |
 | `password`   | `""`        | Database password                   |
 | `autocommit` | `true`      | Enable/disable auto-commit          |
-| `timeout`    | `30s`       | Connection timeout ([Go duration](https://pkg.go.dev/time#ParseDuration)) |
+| `timeout`    | `30s`       | Timeout for connecting, the session check and the reconnect handshake ([Go duration](https://pkg.go.dev/time#ParseDuration)); `0` disables it |
+| `readTimeout` | `0` (no bound) | Wait limit for `FETCH`, `Commit` and `Rollback` replies, which take no context; set it above your slowest commit or rollback |
 
 **Examples**:
 
