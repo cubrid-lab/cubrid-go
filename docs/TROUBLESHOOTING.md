@@ -420,19 +420,45 @@ GORM's base migrator may add `DEFAULT ` (with trailing space) for auto-increment
 
 ### BLOB/CLOB handling
 
-cubrid-go supports BLOB and CLOB as raw bytes only:
+cubrid-go does not read LOB content yet. Scanning a `BLOB` or `CLOB` column
+into `[]byte` (or `string`) gives the server's LOB *locator*, a reference to
+where the server stores the object, not the stored bytes. Nothing in the value
+marks it as a locator, so do not treat it as the column's content.
 
 ```go
-// Writing
+// Writing a []byte parameter (bound as a BIT VARYING value)
 data := []byte("Hello, CUBRID!")
 db.Exec("INSERT INTO docs (content) VALUES (?)", data)
 
-// Reading
+// Reading: content holds the LOB locator, not "Hello, CUBRID!"
 var content []byte
 db.QueryRow("SELECT content FROM docs WHERE id = ?", 1).Scan(&content)
 ```
 
-> **Limitation**: CUBRID's LOB locator protocol is not implemented. Large objects are transferred as raw bytes in a single round-trip.
+> **Limitation**: the CAS request that reads LOB data through a locator is not
+> implemented, so scanning a `BLOB` or `CLOB` column cannot return its
+> content. See [#115](https://github.com/cubrid-lab/cubrid-go/issues/115).
+
+To read the content now, convert it on the server in the query. CUBRID's
+`CLOB_TO_CHAR()` returns a CLOB's content as a character string and
+`BLOB_TO_BIT()` returns a BLOB's content as `BIT VARYING`; the driver decodes
+both as ordinary values (`string` and `[]byte`). The driver's tests do not
+cover this conversion, and the value is limited to the maximum length of the
+target type.
+
+```go
+// body is a CLOB column. Check the error: a missing row (sql.ErrNoRows) or a
+// failed conversion leaves text empty.
+var text string
+if err := db.QueryRow("SELECT CLOB_TO_CHAR(body) FROM docs WHERE id = ?", 1).Scan(&text); err != nil {
+    return err
+}
+
+var raw []byte
+if err := db.QueryRow("SELECT BLOB_TO_BIT(content) FROM docs WHERE id = ?", 1).Scan(&raw); err != nil {
+    return err
+}
+```
 
 ### SET/MULTISET/SEQUENCE columns
 
