@@ -287,12 +287,14 @@ func TestDBRowsNextCanceledDuringFetch(t *testing.T) {
 		t.Fatalf("first Next: %v", rows.Err())
 	}
 	go func() { <-arrived; cancel() }()
-	_ = within(t, 5*time.Second, "Rows.Next", func() error {
+	if err := within(t, 5*time.Second, "Rows.Next", func() error {
 		if rows.Next() {
 			return errors.New("second row returned")
 		}
 		return nil
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := rows.Err(); !errors.Is(err, context.Canceled) {
 		t.Fatalf("rows.Err() = %v, want context.Canceled", err)
 	}
@@ -382,5 +384,35 @@ func TestIntegrationRowsNextHonorsQueryContext(t *testing.T) {
 				t.Fatalf("DELETE: %v", err)
 			}
 		}
+	}
+}
+
+// A readTimeout so short that it has expired before the FETCH is sent is still
+// reported as a readTimeout expiry (an *OperationalError), not as the bare
+// context.DeadlineExceeded that only the query's own context may produce.
+func TestRowsNextEarlyReadTimeoutIsOperationalError(t *testing.T) {
+	f := newFakeCAS(t)
+	f.rowsTotal = 2
+	f.answerFetch = true
+	db, err := sql.Open("cubrid", f.dsn()+"&readTimeout=1ns")
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	rows, err := db.QueryContext(context.Background(), "SELECT v FROM t")
+	if err != nil {
+		t.Fatalf("QueryContext: %v", err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		t.Fatalf("first Next: %v", rows.Err())
+	}
+	if rows.Next() {
+		t.Fatal("second Next returned a row, want the readTimeout error")
+	}
+	err = rows.Err()
+	if _, ok := err.(*OperationalError); !ok || !strings.Contains(err.Error(), "readTimeout") {
+		t.Fatalf("rows.Err() = %T %v, want an *OperationalError naming the readTimeout", err, err)
 	}
 }

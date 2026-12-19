@@ -158,8 +158,7 @@ func (r *rows) markExhausted() {
 // bounded by the query's context: if it has already ended, nothing is sent;
 // if it ends while the reply is outstanding, fetch returns its error. FETCH
 // is also bounded by the DSN readTimeout (when set), so rows from a query
-// without a deadline cannot wait forever on a CAS that stopped answering. Either way
-// the reply may still arrive, so roundTrip retires the connection.
+// without a deadline cannot wait forever on a CAS that stopped answering. Either way the reply may still arrive, so roundTrip retires the connection.
 func (r *rows) fetch() (*FetchResult, error) {
 	c := r.conn
 	c.mu.Lock()
@@ -174,7 +173,25 @@ func (r *rows) fetch() (*FetchResult, error) {
 		reqCtx, cancel = context.WithTimeout(ctx, c.readTimeout)
 		defer cancel()
 	}
+	// readTimeoutErr reports that the readTimeout, not the query's context,
+	// ended the FETCH. It stays an *OperationalError: callers (and code
+	// written before this bound existed) assert err.(*OperationalError),
+	// which a fmt.Errorf wrapper would no longer match.
+	readTimeoutErr := func(err error) error {
+		var oe *OperationalError
+		if errors.As(err, &oe) {
+			return &OperationalError{CubridError{Code: oe.Code, Indicator: oe.Indicator,
+				Message: fmt.Sprintf("no FETCH reply within the DSN readTimeout (%v): %s", c.readTimeout, oe.Message)}}
+		}
+		return &OperationalError{CubridError{Code: -1,
+			Message: fmt.Sprintf("no FETCH reply within the DSN readTimeout (%v): %v", c.readTimeout, err)}}
+	}
 	if err := c.applyContextDeadline(reqCtx); err != nil {
+		// A readTimeout so short that it expired before anything was sent is
+		// still a readTimeout expiry, whatever the query's context says.
+		if ctx.Err() == nil && reqCtx.Err() != nil {
+			return nil, readTimeoutErr(err)
+		}
 		return nil, err
 	}
 	defer c.endRequest()
@@ -199,15 +216,7 @@ func (r *rows) fetch() (*FetchResult, error) {
 			return nil, ctxErr
 		}
 		if ended(reqCtx) != nil {
-			// Keep the error's type: callers (and code written before this
-			// bound existed) assert err.(*OperationalError), which a
-			// fmt.Errorf wrapper would no longer match.
-			var oe *OperationalError
-			if errors.As(err, &oe) {
-				return nil, &OperationalError{CubridError{Code: oe.Code, Indicator: oe.Indicator,
-					Message: fmt.Sprintf("no FETCH reply within the DSN readTimeout (%v): %s", c.readTimeout, oe.Message)}}
-			}
-			return nil, fmt.Errorf("cubrid: no FETCH reply within the DSN readTimeout (%v): %w", c.readTimeout, err)
+			return nil, readTimeoutErr(err)
 		}
 		return nil, err
 	}
