@@ -447,12 +447,17 @@ cover this conversion, and the value is limited to the maximum length of the
 target type.
 
 ```go
-// body is a CLOB column
+// body is a CLOB column. Check the error: a missing row (sql.ErrNoRows) or a
+// failed conversion leaves text empty.
 var text string
-db.QueryRow("SELECT CLOB_TO_CHAR(body) FROM docs WHERE id = ?", 1).Scan(&text)
+if err := db.QueryRow("SELECT CLOB_TO_CHAR(body) FROM docs WHERE id = ?", 1).Scan(&text); err != nil {
+    return err
+}
 
 var raw []byte
-db.QueryRow("SELECT BLOB_TO_BIT(content) FROM docs WHERE id = ?", 1).Scan(&raw)
+if err := db.QueryRow("SELECT BLOB_TO_BIT(content) FROM docs WHERE id = ?", 1).Scan(&raw); err != nil {
+    return err
+}
 ```
 
 ### SET/MULTISET/SEQUENCE columns
