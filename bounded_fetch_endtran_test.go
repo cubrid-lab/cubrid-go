@@ -15,7 +15,7 @@ import (
 
 // Tests for issue #87: fetching more rows (FETCH) honors the context the
 // query was run with, and FETCH, Commit and Rollback (END_TRAN), which
-// database/sql calls without a context, are bounded by the DSN timeout. A
+// database/sql calls without a context, are bounded by the DSN readTimeout. A
 // stalled or half-sent reply then returns an error instead of blocking
 // forever, the connection is retired because its reply may still arrive,
 // and an END_TRAN whose outcome is unknown is never reported as a success or
@@ -64,7 +64,7 @@ func within(t *testing.T, limit time.Duration, what string, fn func() error) err
 	}
 }
 
-// openFakeConn opens a driver connection to f with the DSN timeout set to
+// openFakeConn opens a driver connection to f with the DSN readTimeout set to
 // timeout.
 func openFakeConn(t *testing.T, f *fakeCAS, timeout time.Duration) *conn {
 	t.Helper()
@@ -79,7 +79,7 @@ func openFakeConn(t *testing.T, f *fakeCAS, timeout time.Duration) *conn {
 		f.restart()
 		_ = c.Close()
 	})
-	c.timeout = timeout
+	c.readTimeout = timeout
 	return c
 }
 
@@ -128,7 +128,7 @@ func TestEndTranIsBoundedByTimeout(t *testing.T) {
 func TestTxCancelRollbackIsBounded(t *testing.T) {
 	f := newFakeCAS(t)
 	arrived := stallOn(f, FuncEndTran, nil)
-	db, err := sql.Open("cubrid", strings.Replace(f.dsn(), "timeout=2s", "timeout=200ms", 1))
+	db, err := sql.Open("cubrid", f.dsn()+"&readTimeout=200ms")
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
@@ -196,7 +196,7 @@ func TestRowsNextFetchHonorsQueryContext(t *testing.T) {
 			t.Run(opener+"/canceled/"+name, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
-				// The DSN timeout is long, so only the context can end the FETCH.
+				// The DSN readTimeout is long, so only the context can end the FETCH.
 				_, c, r, arrived := openTwoRowResult(t, ctx, open, partial, time.Minute)
 				go func() { <-arrived; cancel() }()
 				err := within(t, 5*time.Second, "Next", func() error { return r.Next(make([]driver.Value, 1)) })
@@ -224,7 +224,7 @@ func TestRowsNextFetchHonorsQueryContext(t *testing.T) {
 }
 
 // Without a context to end it (database/sql passes context.Background for
-// Query), a FETCH that gets no reply ends after the DSN timeout.
+// Query), a FETCH that gets no reply ends after the DSN readTimeout.
 func TestRowsNextFetchBoundedByTimeout(t *testing.T) {
 	for opener, open := range queryOpeners {
 		t.Run(opener, func(t *testing.T) {
@@ -232,6 +232,10 @@ func TestRowsNextFetchBoundedByTimeout(t *testing.T) {
 			err := within(t, 5*time.Second, "Next", func() error { return r.Next(make([]driver.Value, 1)) })
 			if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("Next = %v, want the FETCH timeout error", err)
+			}
+			// The error must stay an *OperationalError, not a wrapper around one.
+			if _, ok := err.(*OperationalError); !ok || !strings.Contains(err.Error(), "readTimeout") {
+				t.Fatalf("Next = %T %v, want an *OperationalError that names the readTimeout", err, err)
 			}
 			if c.IsValid() {
 				t.Fatalf("connection still valid after a FETCH with no reply")
@@ -267,7 +271,7 @@ func TestDBRowsNextCanceledDuringFetch(t *testing.T) {
 	f.rowsTotal = 2
 	f.answerFetch = true
 	arrived := stallOn(f, FuncFetch, nil)
-	db, err := sql.Open("cubrid", strings.Replace(f.dsn(), "timeout=2s", "timeout=1m", 1))
+	db, err := sql.Open("cubrid", f.dsn()+"&readTimeout=1m")
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
@@ -301,7 +305,7 @@ func TestDBRowsNextCanceledDuringFetch(t *testing.T) {
 // several FETCH requests on a live server, cancels its context part way
 // through, and checks that iteration stops with the context's error and the
 // pool keeps working. A transaction committed and one rolled back with the
-// DSN timeout armed show END_TRAN's normal path is unchanged.
+// DSN readTimeout armed show END_TRAN's normal path is unchanged.
 func TestIntegrationRowsNextHonorsQueryContext(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test in short mode")

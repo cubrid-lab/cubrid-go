@@ -24,17 +24,20 @@ const defaultFetchSize = 100
 // driver.ConnBeginTx, driver.ConnPrepareContext, driver.QueryerContext and
 // driver.ExecerContext.
 type conn struct {
-	mu         sync.Mutex
-	socket     net.Conn
-	host       string
-	port       int
-	database   string
-	user       string
-	password   string
-	timeout    time.Duration
-	casInfo    [SizeCASInfo]byte
-	protoVer   int
-	autoCommit bool
+	mu       sync.Mutex
+	socket   net.Conn
+	host     string
+	port     int
+	database string
+	user     string
+	password string
+	timeout  time.Duration
+	// readTimeout bounds the reply to FETCH, Commit and Rollback, which take
+	// no context; 0 means no bound. See the DSN parameter readTimeout.
+	readTimeout time.Duration
+	casInfo     [SizeCASInfo]byte
+	protoVer    int
+	autoCommit  bool
 	// defaultAutoCommit is the autocommit mode configured by the DSN. It is
 	// restored when a transaction ends.
 	defaultAutoCommit bool

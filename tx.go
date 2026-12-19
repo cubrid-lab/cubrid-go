@@ -48,7 +48,7 @@ func (t *tx) Rollback() error { return t.end(TxRollback) }
 //
 // Commit and Rollback have no context, and database/sql also calls Rollback
 // on its own goroutine when the transaction's context ends. END_TRAN is
-// bounded by the DSN timeout (when set), so a CAS that stops answering cannot
+// bounded by the DSN readTimeout (when set), so a CAS that stops answering cannot
 // hold the connection forever. Without a complete reply in time, whether the
 // transaction committed is unknown: roundTrip retires the connection and
 // returns an error that says so, never success and never driver.ErrBadConn.
@@ -63,8 +63,8 @@ func (t *tx) end(kind byte) error {
 		return err
 	}
 	// Armed after checkReconnect, which may have replaced the socket.
-	if c.timeout > 0 {
-		_ = c.setSocketDeadline(time.Now().Add(c.timeout))
+	if c.readTimeout > 0 {
+		_ = c.setSocketDeadline(time.Now().Add(c.readTimeout))
 		defer func() { _ = c.setSocketDeadline(time.Time{}) }()
 	}
 	resp, err := c.roundTrip(WriteEndTran(kind, c.casInfo))

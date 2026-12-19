@@ -157,8 +157,8 @@ func (r *rows) markExhausted() {
 // query's context ends, and it cannot do so while Next waits. So FETCH is
 // bounded by the query's context: if it has already ended, nothing is sent;
 // if it ends while the reply is outstanding, fetch returns its error. FETCH
-// is also bounded by the DSN timeout, so rows from a query without a
-// deadline cannot wait forever on a CAS that stopped answering. Either way
+// is also bounded by the DSN readTimeout (when set), so rows from a query
+// without a deadline cannot wait forever on a CAS that stopped answering. Either way
 // the reply may still arrive, so roundTrip retires the connection.
 func (r *rows) fetch() (*FetchResult, error) {
 	c := r.conn
@@ -169,9 +169,9 @@ func (r *rows) fetch() (*FetchResult, error) {
 		ctx = context.Background()
 	}
 	reqCtx := ctx
-	if c.timeout > 0 {
+	if c.readTimeout > 0 {
 		var cancel context.CancelFunc
-		reqCtx, cancel = context.WithTimeout(ctx, c.timeout)
+		reqCtx, cancel = context.WithTimeout(ctx, c.readTimeout)
 		defer cancel()
 	}
 	if err := c.applyContextDeadline(reqCtx); err != nil {
@@ -199,7 +199,15 @@ func (r *rows) fetch() (*FetchResult, error) {
 			return nil, ctxErr
 		}
 		if ended(reqCtx) != nil {
-			return nil, fmt.Errorf("cubrid: no FETCH reply within the DSN timeout (%v): %w", c.timeout, err)
+			// Keep the error's type: callers (and code written before this
+			// bound existed) assert err.(*OperationalError), which a
+			// fmt.Errorf wrapper would no longer match.
+			var oe *OperationalError
+			if errors.As(err, &oe) {
+				return nil, &OperationalError{CubridError{Code: oe.Code, Indicator: oe.Indicator,
+					Message: fmt.Sprintf("no FETCH reply within the DSN readTimeout (%v): %s", c.readTimeout, oe.Message)}}
+			}
+			return nil, fmt.Errorf("cubrid: no FETCH reply within the DSN readTimeout (%v): %w", c.readTimeout, err)
 		}
 		return nil, err
 	}
