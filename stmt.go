@@ -247,6 +247,10 @@ func (s *stmt) executeLocked(args []driver.Value) (*ExecuteResult, error) {
 		if err != nil {
 			return nil, s.conn.replyErr(err)
 		}
+		if res.Columns != nil {
+			// Later fetches and executions use what the server just described.
+			s.columns, s.stmtType = res.Columns, res.StatementType
+		}
 		return res, nil
 	}
 }
@@ -356,13 +360,17 @@ func (c *conn) queryBoundLocked(ctx context.Context, query string, args []driver
 	if err != nil {
 		return nil, ctxErrOr(ctx, err)
 	}
+	columns, stmtType := h.prepared.Columns, h.prepared.StatementType
+	if res.Columns != nil {
+		columns, stmtType = res.Columns, res.StatementType
+	}
 	return c.track(&rows{
 		conn:         c,
 		ctx:          ctx,
 		generation:   h.generation,
 		queryHandle:  h.handle,
-		columns:      h.prepared.Columns,
-		stmtType:     h.prepared.StatementType,
+		columns:      columns,
+		stmtType:     stmtType,
 		totalCount:   res.TotalTupleCount,
 		fetchedCount: len(res.Rows),
 		bufferedRows: res.Rows,
@@ -490,6 +498,9 @@ func (s *stmt) queryLocked(ctx context.Context, args []driver.Value) (driver.Row
 		tupleCount = res.TupleCount
 		fetchedRows = res.Rows
 		columns = h.prepared.Columns
+		if res.Columns != nil {
+			columns = res.Columns
+		}
 		qh = h.handle
 		gen = h.generation
 		ownsHandle = true

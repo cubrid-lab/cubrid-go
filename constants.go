@@ -45,6 +45,11 @@ const (
 	TypeBlob      = 23
 	TypeClob      = 24
 	TypeEnum      = 25
+
+	TypeTimestampTZ  = 29
+	TypeTimestampLTZ = 30
+	TypeDatetimeTZ   = 31
+	TypeDatetimeLTZ  = 32
 )
 
 // Transaction types (pycubrid CCITransactionType)

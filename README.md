@@ -259,7 +259,7 @@ Measure under production-like load and adjust from there. If requests begin queu
 | Connection pool | ✅ | Go standard `database/sql` |
 | Connection health check (Ping) | ✅ | Via `GET_DB_VERSION` (`driver.Pinger`) |
 | LOB (BLOB/CLOB) | ⚠️ | Returns the server's LOB locator, not the content ([#115](https://github.com/cubrid-lab/cubrid-go/issues/115)) |
-| Timezone-aware types | ❌ | `TIMESTAMPTZ`, `TIMESTAMPLTZ`, `DATETIMETZ`, `DATETIMELTZ` are not decoded ([#108](https://github.com/cubrid-lab/cubrid-go/issues/108)) |
+| Timezone-aware types | ✅ | `TIMESTAMPTZ`, `TIMESTAMPLTZ`, `DATETIMETZ`, `DATETIMELTZ` read as `time.Time` |
 | ON CONFLICT / UPSERT | ❌ | Use raw SQL workaround |
 
 ## Type Mapping
@@ -295,7 +295,7 @@ See [Parameter Binding](docs/API_REFERENCE.md#parameter-binding) for details.
 | `DATE`, `TIME`, `DATETIME`, `TIMESTAMP` | `time.Time` (UTC) |
 | `BIT`, `BIT VARYING` | `[]byte` |
 | `BLOB`, `CLOB` | `[]byte` holding the server's LOB locator, not the column's content ([#115](https://github.com/cubrid-lab/cubrid-go/issues/115)) |
-| `TIMESTAMPTZ`, `TIMESTAMPLTZ`, `DATETIMETZ`, `DATETIMELTZ` | not decoded yet: `[]byte` holding the undecoded wire value ([#108](https://github.com/cubrid-lab/cubrid-go/issues/108)) |
+| `TIMESTAMPTZ`, `TIMESTAMPLTZ`, `DATETIMETZ`, `DATETIMELTZ` | `time.Time` in the value's own zone |
 | `SET`, `MULTISET`, `SEQUENCE` | not supported yet: reading one returns an error (the Go mapping is open in [#70](https://github.com/cubrid-lab/cubrid-go/issues/70)) |
 
 ## GORM Type Mapping

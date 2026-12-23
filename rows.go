@@ -255,6 +255,9 @@ func (r *rows) fillDest(dest []driver.Value, row []interface{}) error {
 			dest[i] = val
 		case []byte:
 			dest[i] = val
+		case undecodableValue:
+			// As below: only this row is affected.
+			return fmt.Errorf("cubrid: column %q: %s", r.columns[i].Name, string(val))
 		case unsupportedValue:
 			// The row is consumed; the connection stays usable.
 			return fmt.Errorf("cubrid: column %q: %s values are not supported yet", r.columns[i].Name, string(val))
@@ -307,6 +310,14 @@ func typeName(colType int) string {
 		return "TIMESTAMP"
 	case TypeDatetime:
 		return "DATETIME"
+	case TypeTimestampTZ:
+		return "TIMESTAMPTZ"
+	case TypeTimestampLTZ:
+		return "TIMESTAMPLTZ"
+	case TypeDatetimeTZ:
+		return "DATETIMETZ"
+	case TypeDatetimeLTZ:
+		return "DATETIMELTZ"
 	case TypeBit:
 		return "BIT"
 	case TypeVarBit:
