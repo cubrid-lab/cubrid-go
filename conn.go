@@ -53,6 +53,9 @@ type conn struct {
 	// may already use the same number for another statement, so such a
 	// handle must never be sent (see sendAndRecvHandle).
 	generation uint64
+	// openRows counts the rows returned by this connection and not yet
+	// closed. It is atomic because rows.Close does not always take mu.
+	openRows atomic.Int32
 	// txIsolation is the CUBRID isolation level the open transaction asked
 	// for in BeginTx, or 0. A reconnect before the transaction's first
 	// statement opens a session at the server's default level, so
@@ -74,6 +77,30 @@ type conn struct {
 // errStaleHandle reports that a server handle was created on an earlier
 // physical session. It is returned before anything is sent.
 var errStaleHandle = errors.New("cubrid: server handle belongs to an earlier physical session")
+
+// errStatementFromEarlierSession replaces driver.ErrBadConn for a stale
+// statement while the connection has open rows; see staleStatementErr.
+var errStatementFromEarlierSession = errors.New("cubrid: the statement belongs to an earlier physical session and was not executed; close the open rows and prepare it again")
+
+// staleStatementErr is the error for a statement whose session is gone and
+// that was therefore not executed. It is driver.ErrBadConn, so database/sql
+// can move on to another connection, except while this connection has open
+// rows: then the caller has it pinned (sql.Conn or sql.Tx), database/sql would
+// close it at once on ErrBadConn, and that close waits for the rows the caller
+// cannot close until this call returns. The caller holds c.mu.
+func (c *conn) staleStatementErr() error {
+	if c.openRows.Load() > 0 {
+		return errStatementFromEarlierSession
+	}
+	return driver.ErrBadConn
+}
+
+// track counts r as open until its Close.
+func (c *conn) track(r *rows) *rows {
+	c.openRows.Add(1)
+	r.tracked = true
+	return r
+}
 
 var _ driver.QueryerContext = (*conn)(nil)
 var _ driver.ExecerContext = (*conn)(nil)
@@ -894,7 +921,7 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []driver.Nam
 	// outstanding returns ctx's error (above).
 	gen := c.generation
 
-	r := &rows{
+	r := c.track(&rows{
 		conn:         c,
 		ctx:          ctx,
 		generation:   gen,
@@ -908,7 +935,7 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []driver.Nam
 		exhausted:    res.TupleCount == 0 || len(res.Rows) >= res.TotalTupleCount,
 		fetchSize:    defaultFetchSize,
 		closeHandle:  res.QueryHandle > 0,
-	}
+	})
 
 	return r, nil
 }
