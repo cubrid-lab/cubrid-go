@@ -124,7 +124,7 @@ func TestRowCellTypeByte(t *testing.T) {
 func TestRowCellSizeExact(t *testing.T) {
 	// An unknown type is kept as its raw bytes, and the next cell is read
 	// from the right offset.
-	cols := []ColumnMetaData{{ColumnType: 31, Name: "tz"}, {ColumnType: TypeInt, Name: "x"}}
+	cols := []ColumnMetaData{{ColumnType: 99, Name: "tz"}, {ColumnType: TypeInt, Name: "x"}}
 	reader := newPacketReader(rowBytes(cell([]byte("2020-01-02\x00")), cell(intBytes(42))))
 	rows := parseRowData(reader, 1, cols, StmtSelect)
 	if reader.err != nil {
