@@ -58,6 +58,9 @@ func TestParseExecuteReadsColumnInfoBlock(t *testing.T) {
 	if len(res.Rows) != 1 || res.Rows[0][0] != int64(7) {
 		t.Fatalf("rows = %v", res.Rows)
 	}
+	if len(res.Columns) != 1 || res.Columns[0].Name != "first" || res.StatementType != StmtSelect {
+		t.Fatalf("columns = %+v, statement type = %d", res.Columns, res.StatementType)
+	}
 }
 
 func TestIntegrationSeveralStatementsReturnFirstResult(t *testing.T) {
