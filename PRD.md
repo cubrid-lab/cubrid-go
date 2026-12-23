@@ -117,7 +117,7 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s]
 
 | Feature | Status | Reason |
 |---|---|---|
-| LOB (BLOB/CLOB) | ⚠️ Locator bytes only | Reading LOB content is not implemented; a scan returns the server's LOB locator (#115) |
+| LOB (BLOB/CLOB) | ❌ | Reading LOB content is not implemented; reading a non-NULL value returns an error (#115) |
 | Timezone-aware types | ❌ Not decoded | `TIMESTAMPTZ`, `TIMESTAMPLTZ`, `DATETIMETZ`, `DATETIMELTZ` are returned as undecoded bytes (#108) |
 | Named parameters | ❌ | CUBRID uses positional `?` only |
 | Multiple result sets | ❌ | CUBRID CAS doesn't support this |

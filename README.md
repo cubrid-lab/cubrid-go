@@ -258,7 +258,7 @@ Measure under production-like load and adjust from there. If requests begin queu
 | Last insert ID | ✅ | Via `SELECT LAST_INSERT_ID()` |
 | Connection pool | ✅ | Go standard `database/sql` |
 | Connection health check (Ping) | ✅ | Via `GET_DB_VERSION` (`driver.Pinger`) |
-| LOB (BLOB/CLOB) | ⚠️ | Returns the server's LOB locator, not the content ([#115](https://github.com/cubrid-lab/cubrid-go/issues/115)) |
+| LOB (BLOB/CLOB) | ❌ | Content is not read yet: reading a value returns an error ([#115](https://github.com/cubrid-lab/cubrid-go/issues/115)) |
 | Timezone-aware types | ❌ | `TIMESTAMPTZ`, `TIMESTAMPLTZ`, `DATETIMETZ`, `DATETIMELTZ` are not decoded ([#108](https://github.com/cubrid-lab/cubrid-go/issues/108)) |
 | ON CONFLICT / UPSERT | ❌ | Use raw SQL workaround |
 
@@ -294,7 +294,7 @@ See [Parameter Binding](docs/API_REFERENCE.md#parameter-binding) for details.
 | `CHAR`, `VARCHAR`, `STRING` | `string` |
 | `DATE`, `TIME`, `DATETIME`, `TIMESTAMP` | `time.Time` (UTC) |
 | `BIT`, `BIT VARYING` | `[]byte` |
-| `BLOB`, `CLOB` | `[]byte` holding the server's LOB locator, not the column's content ([#115](https://github.com/cubrid-lab/cubrid-go/issues/115)) |
+| `BLOB`, `CLOB` | not supported yet: reading a non-NULL value returns an error; convert with `BLOB_TO_BIT` / `CLOB_TO_CHAR` ([#115](https://github.com/cubrid-lab/cubrid-go/issues/115)) |
 | `TIMESTAMPTZ`, `TIMESTAMPLTZ`, `DATETIMETZ`, `DATETIMELTZ` | not decoded yet: `[]byte` holding the undecoded wire value ([#108](https://github.com/cubrid-lab/cubrid-go/issues/108)) |
 | `SET`, `MULTISET`, `SEQUENCE` | not supported yet: reading one returns an error (the Go mapping is open in [#70](https://github.com/cubrid-lab/cubrid-go/issues/70)) |
 

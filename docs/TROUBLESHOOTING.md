@@ -420,30 +420,17 @@ GORM's base migrator may add `DEFAULT ` (with trailing space) for auto-increment
 
 ### BLOB/CLOB handling
 
-cubrid-go does not read LOB content yet. Scanning a `BLOB` or `CLOB` column
-into `[]byte` (or `string`) gives the server's LOB *locator*, a reference to
-where the server stores the object, not the stored bytes. Nothing in the value
-marks it as a locator, so do not treat it as the column's content.
-
-```go
-// Writing a []byte parameter (bound as a BIT VARYING value)
-data := []byte("Hello, CUBRID!")
-db.Exec("INSERT INTO docs (content) VALUES (?)", data)
-
-// Reading: content holds the LOB locator, not "Hello, CUBRID!"
-var content []byte
-db.QueryRow("SELECT content FROM docs WHERE id = ?", 1).Scan(&content)
-```
-
-> **Limitation**: the CAS request that reads LOB data through a locator is not
-> implemented, so scanning a `BLOB` or `CLOB` column cannot return its
-> content. See [#115](https://github.com/cubrid-lab/cubrid-go/issues/115).
+cubrid-go does not read LOB content yet. A `BLOB` or `CLOB` cell holds the
+server's LOB *locator*, not the stored bytes, so reading a non-NULL value
+returns an error such as
+`cubrid: column "body": CLOB content cannot be read yet; select CLOB_TO_CHAR(column) instead`.
+The connection stays usable, and a NULL column still scans as NULL. See
+[#115](https://github.com/cubrid-lab/cubrid-go/issues/115).
 
 To read the content now, convert it on the server in the query. CUBRID's
 `CLOB_TO_CHAR()` returns a CLOB's content as a character string and
 `BLOB_TO_BIT()` returns a BLOB's content as `BIT VARYING`; the driver decodes
-both as ordinary values (`string` and `[]byte`). The driver's tests do not
-cover this conversion, and the value is limited to the maximum length of the
+both as ordinary values (`string` and `[]byte`). The value is limited to the maximum length of the
 target type.
 
 ```go

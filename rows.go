@@ -250,6 +250,9 @@ func (r *rows) fillDest(dest []driver.Value, row []interface{}) error {
 			dest[i] = val
 		case []byte:
 			dest[i] = val
+		case undecodableValue:
+			// As below: only this row is affected.
+			return fmt.Errorf("cubrid: column %q: %s", r.columns[i].Name, string(val))
 		case unsupportedValue:
 			// The row is consumed; the connection stays usable.
 			return fmt.Errorf("cubrid: column %q: %s values are not supported yet", r.columns[i].Name, string(val))
@@ -324,3 +327,7 @@ func typeName(colType int) string {
 		return "UNKNOWN"
 	}
 }
+
+// undecodableValue stands for a row value the driver must not hand to the
+// caller as data. rows.Next reports the reason as an error.
+type undecodableValue string
