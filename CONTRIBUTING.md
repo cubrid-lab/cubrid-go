@@ -139,7 +139,7 @@ go test -run '^$' -fuzz '^FuzzRecvFrame$' -fuzztime 60s .
 
 When the fuzzer finds a failing input, Go writes it to
 `testdata/fuzz/<target>/` and prints the command that reruns it, of the
-form `go test -run 'FuzzParseReplies/<file name>' .`. Commit that file together
+form `go test -run '<target>/<file name>' .`. Commit that file together
 with the fix: from then on, `go test` runs it as a regression case on every pull
 request.
 

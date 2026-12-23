@@ -35,11 +35,25 @@ func FuzzRecvFrame(f *testing.F) {
 	f.Fuzz(func(t *testing.T, stream []byte) {
 		c := &conn{socket: bytesConn{r: bytes.NewReader(stream)}}
 		data, err := c.recv()
+		// A frame is complete when the stream holds everything it announces
+		// and the length is within the limit; only then may recv succeed.
+		complete := false
+		if len(stream) >= SizeDataLength {
+			announced := int64(binary.BigEndian.Uint32(stream))
+			complete = announced <= maxResponseLength &&
+				int64(len(stream)-SizeDataLength) >= announced+SizeCASInfo
+		}
 		if err != nil {
+			if complete {
+				t.Fatalf("complete frame refused: %v", err)
+			}
 			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, errMalformedReply) {
 				t.Fatalf("unexpected error %T: %v", err, err)
 			}
 			return
+		}
+		if !complete {
+			t.Fatalf("returned %d bytes for an incomplete or oversized frame", len(data))
 		}
 		want := int(binary.BigEndian.Uint32(stream)) + SizeCASInfo
 		if len(data) != want || !bytes.Equal(data, stream[SizeDataLength:SizeDataLength+want]) {
