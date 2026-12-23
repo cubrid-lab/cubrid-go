@@ -17,6 +17,8 @@ cubrid-go must verify its own published interface, negative and failure paths, t
 5. **Protocol security:** reject invalid/truncated length fields, protect against uncontrolled allocation, avoid interpolated-SQL injection and credential leakage, and test bad encodings and broker redirects.
 6. **Driver versus ORM boundary:** `cubrid-go` owns CAS transport and `database/sql`; the GORM-specific SQL and migrations live in the separate module `github.com/cubrid-lab/cubrid-go/dialector` (directory `dialector/`) in this repository, which the driver module must not import or depend on. The standalone `gorm-cubrid` repository is not the owner of GORM support.
 
+The one retry after a `CAS_ER_STMT_POOLING` reply does not consume serial values twice in the cases checked: on CUBRID 11.4.7, after altering either the target or the source table of a prepared `INSERT ... SELECT` using `NEXT_VALUE`, the refused `EXECUTE` left the serial unchanged (`TestIntegrationStmtPoolingErrorDoesNotConsumeSerial`, [#163](https://github.com/cubrid-lab/cubrid-go/issues/163)). Other ways for the server to report this error, and other server versions, are not covered.
+
 ## Required code-review and test evidence
 
 - [ ] For any `conn.go`, `stmt.go`, `rows.go`, `tx.go` or `protocol.go` change, record before-send/in-flight/after-reply state and prove error classification.

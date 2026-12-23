@@ -176,6 +176,10 @@ func readValue(reader *PacketReader, colType int, size int) interface{} {
 		return reader.parseDatetime()
 	case TypeTimestamp:
 		return reader.parseTimestamp()
+	case TypeTimestampTZ, TypeTimestampLTZ:
+		return reader.parseZoned(false)
+	case TypeDatetimeTZ, TypeDatetimeLTZ:
+		return reader.parseZoned(true)
 	case TypeBit, TypeVarBit:
 		return reader.parseRawBytes(size)
 	case TypeBlob, TypeClob:
@@ -445,8 +449,8 @@ func ParsePrepareAndExecute(data []byte, protoVersion int) (*PrepareAndExecuteRe
 	resultCount := int(reader.parseInt())
 	res.ResultInfos = parseResultInfos(reader, resultCount)
 
-	if protoVersion > 1 {
-		reader.parseByte() // includes_column_info
+	if protoVersion > 1 && reader.parseByte() == 1 {
+		res.StatementType, res.BindCount, res.Columns = parseColumnInfo(reader)
 	}
 	if protoVersion > 4 {
 		reader.parseInt() // shard_id
@@ -789,10 +793,29 @@ type ExecuteResult struct {
 	ResultInfos     []ResultInfo
 	TupleCount      int
 	Rows            [][]interface{}
+	// Columns and StatementType are set only when the reply carries its own
+	// column information, which the CAS sends when the SQL text holds several
+	// statements. They describe the first statement's result and replace what
+	// ParsePrepare returned.
+	Columns       []ColumnMetaData
+	StatementType int
+}
+
+// parseColumnInfo reads the column-information block that follows a set
+// includes_column_info byte. Its layout is that of the PREPARE reply after
+// the query handle.
+func parseColumnInfo(reader *PacketReader) (stmtType, bindCount int, columns []ColumnMetaData) {
+	reader.parseInt() // result cache lifetime
+	stmtType = int(reader.parseByte())
+	bindCount = int(reader.parseInt())
+	reader.parseByte() // is_updatable
+	colCount := int(reader.parseInt())
+	return stmtType, bindCount, parseColumnMetadata(reader, colCount)
 }
 
 // ParseExecute parses an EXECUTE response.
-// columns must be the column metadata returned by ParsePrepare.
+// columns must be the column metadata returned by ParsePrepare. A reply for
+// several statements carries its own, returned in ExecuteResult.Columns.
 func ParseExecute(
 	data []byte,
 	columns []ColumnMetaData,
@@ -815,8 +838,9 @@ func ParseExecute(
 	resultCount := int(reader.parseInt())
 	res.ResultInfos = parseResultInfos(reader, resultCount)
 
-	if protoVersion > 1 {
-		reader.parseByte() // includes_column_info
+	if protoVersion > 1 && reader.parseByte() == 1 {
+		res.StatementType, _, res.Columns = parseColumnInfo(reader)
+		columns, stmtType = res.Columns, res.StatementType
 	}
 	if protoVersion > 4 {
 		reader.parseInt() // shard_id

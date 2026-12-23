@@ -45,11 +45,18 @@ func TestIntegrationLOBScanFailsAndConversionWorks(t *testing.T) {
 			t.Errorf("column %s: Scan returned %q, want an error", column, v)
 		}
 	}
+	if _, err := db.Exec("INSERT INTO go_lob_scan VALUES (NULL, NULL)"); err != nil {
+		t.Fatalf("insert NULL: %v", err)
+	}
+	var nullBlob, nullClob []byte
+	if err := db.QueryRow("SELECT b, c FROM go_lob_scan WHERE b IS NULL").Scan(&nullBlob, &nullClob); err != nil || nullBlob != nil || nullClob != nil {
+		t.Errorf("NULL LOB: %q, %q, %v", nullBlob, nullClob, err)
+	}
 	// The documented way to read the content; also shows the connection is
 	// still usable after the error.
 	var bits []byte
 	var text string
-	if err := db.QueryRow("SELECT BLOB_TO_BIT(b), CLOB_TO_CHAR(c) FROM go_lob_scan").Scan(&bits, &text); err != nil {
+	if err := db.QueryRow("SELECT BLOB_TO_BIT(b), CLOB_TO_CHAR(c) FROM go_lob_scan WHERE b IS NOT NULL").Scan(&bits, &text); err != nil {
 		t.Fatalf("conversion: %v", err)
 	}
 	if string(bits) != "hello" || text != "hello" {

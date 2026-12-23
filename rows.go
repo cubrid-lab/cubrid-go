@@ -305,6 +305,14 @@ func typeName(colType int) string {
 		return "TIMESTAMP"
 	case TypeDatetime:
 		return "DATETIME"
+	case TypeTimestampTZ:
+		return "TIMESTAMPTZ"
+	case TypeTimestampLTZ:
+		return "TIMESTAMPLTZ"
+	case TypeDatetimeTZ:
+		return "DATETIMETZ"
+	case TypeDatetimeLTZ:
+		return "DATETIMELTZ"
 	case TypeBit:
 		return "BIT"
 	case TypeVarBit:
