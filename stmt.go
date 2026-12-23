@@ -229,7 +229,7 @@ func (s *stmt) executeLocked(args []driver.Value) (*ExecuteResult, error) {
 		req := writeExecute(s.queryHandle, s.stmtType, binds, s.conn.autoCommit, s.conn.casInfo)
 		resp, err := s.conn.sendAndRecvHandle(s.generation, req)
 		if errors.Is(err, errStaleHandle) {
-			return nil, driver.ErrBadConn
+			return nil, s.conn.staleStatementErr()
 		}
 		if err != nil {
 			return nil, err
@@ -273,7 +273,7 @@ func (s *stmt) reprepareLocked() error {
 	resp, err := s.conn.sendAndRecvHandle(s.generation, req)
 	if err != nil {
 		if errors.Is(err, errStaleHandle) {
-			return driver.ErrBadConn
+			return s.conn.staleStatementErr()
 		}
 		return err
 	}
@@ -328,7 +328,7 @@ func (c *conn) prepareAndExecuteBoundLocked(query string, args []driver.Value) (
 	req := writeExecute(h.handle, pr.StatementType, binds, c.autoCommit, c.casInfo)
 	resp, err := c.sendAndRecvHandle(h.generation, req)
 	if errors.Is(err, errStaleHandle) {
-		return boundHandle{}, nil, driver.ErrBadConn
+		return boundHandle{}, nil, c.staleStatementErr()
 	}
 	if err != nil {
 		// The request was rejected before sending (for example it exceeds the
@@ -364,7 +364,7 @@ func (c *conn) queryBoundLocked(ctx context.Context, query string, args []driver
 	if res.Columns != nil {
 		columns, stmtType = res.Columns, res.StatementType
 	}
-	return &rows{
+	return c.track(&rows{
 		conn:         c,
 		ctx:          ctx,
 		generation:   h.generation,
@@ -377,7 +377,7 @@ func (c *conn) queryBoundLocked(ctx context.Context, query string, args []driver
 		exhausted:    res.TupleCount == 0 || len(res.Rows) >= res.TotalTupleCount,
 		fetchSize:    defaultFetchSize,
 		closeHandle:  true,
-	}, nil
+	}), nil
 }
 
 // execBoundLocked runs a direct execution with arguments
@@ -518,7 +518,7 @@ func (s *stmt) queryLocked(ctx context.Context, args []driver.Value) (driver.Row
 		ownsHandle = false
 	}
 
-	r := &rows{
+	r := s.conn.track(&rows{
 		conn:         s.conn,
 		ctx:          ctx,
 		generation:   gen,
@@ -532,7 +532,7 @@ func (s *stmt) queryLocked(ctx context.Context, args []driver.Value) (driver.Row
 		exhausted:    tupleCount == 0 || len(fetchedRows) >= totalCount,
 		fetchSize:    defaultFetchSize,
 		closeHandle:  ownsHandle,
-	}
+	})
 	if !ownsHandle && !r.exhausted {
 		// The rows will FETCH with the statement's handle; keep it until
 		// they no longer need it (see Close).

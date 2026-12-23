@@ -221,10 +221,13 @@ cubrid-go therefore never sends an old handle on a new session:
   the call succeeds without application changes.
 - A statement bound to one connection (`sql.Conn`, `sql.Tx`) cannot move to
   another connection. Prepare it again on a new connection or transaction and
-  retry. Close or drain any open `Rows` on that `sql.Conn` first: when a driver
-  call returns `driver.ErrBadConn`, `database/sql` closes the `sql.Conn` and
-  waits for its open `Rows`, so a call made while they are still open does not
-  return.
+  retry. While that connection has open `Rows`, such a statement returns an
+  ordinary error instead (`the statement belongs to an earlier physical session
+  and was not executed`): on `driver.ErrBadConn`, `database/sql` would close the
+  `sql.Conn` at once and wait for those `Rows`, so the call would never return.
+  The statement was not sent, and the connection stays usable. A broken
+  connection (rather than a replaced session) still returns
+  `driver.ErrBadConn`, so close or drain open `Rows` before further calls there.
 - `rows.Next()` on a result set opened before the reconnect returns an
   `*OperationalError` when another statement on the same connection has already
   reconnected, because rows already read cannot be retried. Without such a

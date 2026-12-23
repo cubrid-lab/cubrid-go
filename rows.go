@@ -18,6 +18,8 @@ import (
 // When rows are the sole owner of a handle (e.g. from a one-shot execSQL),
 // closeHandle should be true.
 type rows struct {
+	// tracked marks rows counted in conn.openRows.
+	tracked      bool
 	conn         *conn
 	queryHandle  int
 	columns      []ColumnMetaData
@@ -63,6 +65,9 @@ func (r *rows) Close() error {
 		return nil
 	}
 	r.closed = true
+	if r.tracked {
+		r.conn.openRows.Add(-1)
+	}
 	if r.stmt != nil {
 		r.detachStmt()
 	}
