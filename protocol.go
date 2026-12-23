@@ -176,6 +176,10 @@ func readValue(reader *PacketReader, colType int, size int) interface{} {
 		return reader.parseDatetime()
 	case TypeTimestamp:
 		return reader.parseTimestamp()
+	case TypeTimestampTZ, TypeTimestampLTZ:
+		return reader.parseZoned(false)
+	case TypeDatetimeTZ, TypeDatetimeLTZ:
+		return reader.parseZoned(true)
 	case TypeBit, TypeVarBit:
 		return reader.parseRawBytes(size)
 	case TypeBlob, TypeClob:
