@@ -11,10 +11,6 @@ import (
 // read the zone database once per cell.
 var locations sync.Map
 
-// undecodableValue stands for a row value whose bytes are well formed but
-// cannot be turned into a Go value. rows.Next reports the reason as an error.
-type undecodableValue string
-
 // parseZoned reads a time-zone-aware value: the date and time fields (with
 // milliseconds for the DATETIME types) followed by the zone text. The fields
 // are the wall-clock time in that zone.

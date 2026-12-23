@@ -156,7 +156,7 @@ type User struct {
     Balance   float64   `gorm:"type:DOUBLE;default:0"`
     IsActive  bool      `gorm:"default:true"`     // Stored as SMALLINT (0/1)
     Bio       string    `gorm:"type:STRING"`       // CUBRID STRING type
-    Avatar    []byte    `gorm:"type:BLOB"`
+    Avatar    []byte    `gorm:"type:BIT VARYING"` // BLOB cannot be read back yet, see below
     CreatedAt time.Time `gorm:"autoCreateTime"`
     UpdatedAt time.Time `gorm:"autoUpdateTime"`
 }
@@ -210,6 +210,9 @@ The dialector maps GORM schema types to CUBRID SQL types:
 | `Bytes` | `BLOB` | |
 | `AutoIncrement` (size ≤ 32) | `INTEGER AUTO_INCREMENT` | |
 | `AutoIncrement` (size > 32) | `BIGINT AUTO_INCREMENT` | |
+
+
+> **`[]byte` fields.** The dialector creates `BLOB` columns for them, and the driver cannot read BLOB content yet: `Find` or `First` on such a model returns an error for a non-NULL value ([#115](https://github.com/cubrid-lab/cubrid-go/issues/115)). Until then, declare the field `gorm:"type:BIT VARYING"` if you need to read it back.
 
 **Custom types**: Use the `type:` tag to force any CUBRID-specific type:
 

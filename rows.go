@@ -340,3 +340,7 @@ func typeName(colType int) string {
 		return "UNKNOWN"
 	}
 }
+
+// undecodableValue stands for a row value the driver must not hand to the
+// caller as data. rows.Next reports the reason as an error.
+type undecodableValue string

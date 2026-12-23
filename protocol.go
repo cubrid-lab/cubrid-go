@@ -183,7 +183,12 @@ func readValue(reader *PacketReader, colType int, size int) interface{} {
 	case TypeBit, TypeVarBit:
 		return reader.parseRawBytes(size)
 	case TypeBlob, TypeClob:
-		return reader.parseRawBytes(size) // raw LOB handle
+		// The cell holds the LOB locator, not the content, which the driver
+		// does not read yet.
+		reader.take(size)
+		name := typeName(colType)
+		return undecodableValue(name + " content cannot be read yet; select " +
+			map[int]string{TypeBlob: "BLOB_TO_BIT", TypeClob: "CLOB_TO_CHAR"}[colType] + "(column) instead")
 	case TypeSet, TypeMultiset, TypeSequence:
 		reader.take(size)
 		return unsupportedValue(typeName(colType))
