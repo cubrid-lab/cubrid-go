@@ -208,6 +208,13 @@ if err != nil {
 fmt.Println("Athletes:", count)
 ```
 
+#### Several statements in one query
+
+When the SQL text holds several statements separated by semicolons (for
+example `SELECT 1; SELECT 2`), the rows are those of the **first** statement.
+The results of the later statements are not available: the driver does not
+implement `driver.RowsNextResultSet`, so `rows.NextResultSet()` returns false.
+
 ### db.Exec
 
 Execute INSERT, UPDATE, DELETE, or DDL statements:
