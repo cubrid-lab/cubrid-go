@@ -36,6 +36,10 @@ func TestReadCellDecodesTimeZoneTypes(t *testing.T) {
 			time.Date(2024, 11, 3, 5, 30, 0, 0, time.UTC), -4 * 3600},
 		{"DATETIMETZ", TypeDatetimeTZ, zonedCell("America/New_York EST", 2024, 11, 3, 1, 30, 0, 0),
 			time.Date(2024, 11, 3, 6, 30, 0, 0, time.UTC), -5 * 3600},
+		{"offset with seconds", TypeDatetimeTZ, zonedCell("+09:00:30", 2024, 1, 2, 3, 4, 35, 0), want, 9*3600 + 30},
+		// Lord Howe sets its clocks back by half an hour, not an hour.
+		{"half-hour repeat", TypeDatetimeTZ, zonedCell("Australia/Lord_Howe +11", 2024, 4, 7, 1, 45, 0, 0),
+			time.Date(2024, 4, 6, 14, 45, 0, 0, time.UTC), 11 * 3600},
 	} {
 		reader := newPacketReader(c.cell)
 		got, ok := readCell(reader, c.colType, len(c.cell), 0).(time.Time)

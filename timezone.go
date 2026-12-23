@@ -48,6 +48,10 @@ func inZone(wall time.Time, zone string) (time.Time, error) {
 	if strings.HasPrefix(name, "+") || strings.HasPrefix(name, "-") {
 		parsed, err := time.Parse("-07:00", name)
 		if err != nil {
+			// The server adds seconds for offsets that have them.
+			parsed, err = time.Parse("-07:00:00", name)
+		}
+		if err != nil {
 			return time.Time{}, fmt.Errorf("unrecognized time zone %q", zone)
 		}
 		_, offset := parsed.Zone()
@@ -65,7 +69,7 @@ func inZone(wall time.Time, zone string) (time.Time, error) {
 	// When clocks are set back, a wall-clock time happens twice; the
 	// abbreviation says which of the two the server meant.
 	if got, _ := t.Zone(); abbreviation != "" && got != abbreviation {
-		for _, shift := range []time.Duration{-time.Hour, time.Hour} {
+		for _, shift := range []time.Duration{-time.Hour, time.Hour, -30 * time.Minute, 30 * time.Minute} {
 			other := t.Add(shift)
 			if got, _ := other.Zone(); got == abbreviation && other.Hour() == wall.Hour() && other.Minute() == wall.Minute() {
 				return other, nil
