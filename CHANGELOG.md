@@ -5,6 +5,42 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0](https://github.com/cubrid-lab/cubrid-go/compare/v0.3.0...v0.4.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* fail on BLOB and CLOB reads instead of returning the locator ([#170](https://github.com/cubrid-lab/cubrid-go/issues/170))
+* move the GORM dialector into its own nested module ([#147](https://github.com/cubrid-lab/cubrid-go/issues/147))
+
+### Features
+
+* bind the arguments of direct queries instead of interpolating them ([#157](https://github.com/cubrid-lab/cubrid-go/issues/157)) ([40e8bb4](https://github.com/cubrid-lab/cubrid-go/commit/40e8bb42c92cd12ad09322f12e05f4b7d143ca6e))
+* classify server errors by indicator and code, and let errors.As reach *CubridError ([#153](https://github.com/cubrid-lab/cubrid-go/issues/153)) ([d2c4b2d](https://github.com/cubrid-lab/cubrid-go/commit/d2c4b2d99376484ac89928b787a32ee8ecf85f00))
+* honor read committed and repeatable read in BeginTx ([#132](https://github.com/cubrid-lab/cubrid-go/issues/132)) ([1e58de8](https://github.com/cubrid-lab/cubrid-go/commit/1e58de8e94bc78d9165003d7d0ab9f54140e9126))
+
+
+### Bug Fixes
+
+* bound row fetches by the query context, and fetches, Commit and Rollback by a DSN readTimeout ([#156](https://github.com/cubrid-lab/cubrid-go/issues/156)) ([a335421](https://github.com/cubrid-lab/cubrid-go/commit/a335421b893bd700c82fcaabd497fa538929d092))
+* decode TIMESTAMPTZ, TIMESTAMPLTZ, DATETIMETZ and DATETIMELTZ values ([#169](https://github.com/cubrid-lab/cubrid-go/issues/169)) ([955695a](https://github.com/cubrid-lab/cubrid-go/commit/955695a15d01d7c72fee09f9dccd8fce8893eb1a))
+* do not block a pinned connection on a stale statement with open rows ([#171](https://github.com/cubrid-lab/cubrid-go/issues/171)) ([79c220c](https://github.com/cubrid-lab/cubrid-go/commit/79c220cadc88e515b80d296628404ab0ca23ce72))
+* fail on BLOB and CLOB reads instead of returning the locator ([#170](https://github.com/cubrid-lab/cubrid-go/issues/170)) ([9ece444](https://github.com/cubrid-lab/cubrid-go/commit/9ece4448a5b9f6917d7e1d2001cabe1ed5fef7a3))
+* keep the collection kind of SET, MULTISET and SEQUENCE columns ([#152](https://github.com/cubrid-lab/cubrid-go/issues/152)) ([1ea5b29](https://github.com/cubrid-lab/cubrid-go/commit/1ea5b29aaa0fec8d6bf4476e8ae56197b3de6fa5))
+* keep the DSN password out of DSN parse errors ([#139](https://github.com/cubrid-lab/cubrid-go/issues/139)) ([99610b9](https://github.com/cubrid-lab/cubrid-go/commit/99610b98a990c9e44734ea4e8f97780dce346529))
+* read each row cell at exactly its declared size ([#150](https://github.com/cubrid-lab/cubrid-go/issues/150)) ([adf645c](https://github.com/cubrid-lab/cubrid-go/commit/adf645c6b22ea339825b37c23fe9cdfb27b46c1a))
+* reject a negative timeout or readTimeout in the DSN ([#167](https://github.com/cubrid-lab/cubrid-go/issues/167)) ([b51028f](https://github.com/cubrid-lab/cubrid-go/commit/b51028f39ab02d5d3cc3c587ef654afd090ec43b))
+* reject DSN ports outside the valid TCP range ([#123](https://github.com/cubrid-lab/cubrid-go/issues/123)) ([b296203](https://github.com/cubrid-lab/cubrid-go/commit/b2962034f7cca2a8eb17c39f67781583eaee99df))
+* restore the DSN autocommit mode when a transaction ends ([#131](https://github.com/cubrid-lab/cubrid-go/issues/131)) ([a4fe1ab](https://github.com/cubrid-lab/cubrid-go/commit/a4fe1ab2da755ec5f976d9160c9839a259215f5d))
+* return the first result of a multi-statement query instead of no rows ([#168](https://github.com/cubrid-lab/cubrid-go/issues/168)) ([18e79ca](https://github.com/cubrid-lab/cubrid-go/commit/18e79cadebe88e60778738a8a194566072856953))
+* reuse the prepared handle and bind values for prepared statements ([#154](https://github.com/cubrid-lab/cubrid-go/issues/154)) ([ae449aa](https://github.com/cubrid-lab/cubrid-go/commit/ae449aaef13fe884c3e41acd58e11af4b560effe))
+* validate sizes and counts in CAS replies before allocating or slicing ([#103](https://github.com/cubrid-lab/cubrid-go/issues/103)) ([d5c9c9f](https://github.com/cubrid-lab/cubrid-go/commit/d5c9c9fb0fff0a08c5ae76c9dcf102b00e670bf7))
+
+
+### Code Refactoring
+
+* move the GORM dialector into its own nested module ([#147](https://github.com/cubrid-lab/cubrid-go/issues/147)) ([cee771f](https://github.com/cubrid-lab/cubrid-go/commit/cee771f47b31256be74b28e2931294f98ca5c348))
+
 ## [0.3.0](https://github.com/cubrid-lab/cubrid-go/compare/v0.2.1...v0.3.0) (2026-12-09)
 
 The curated release note is [docs/releases/v0.3.0.md](docs/releases/v0.3.0.md).
