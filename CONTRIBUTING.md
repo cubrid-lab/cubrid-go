@@ -125,16 +125,21 @@ malformed-reply error or an error that the server reported. Its seed inputs run
 as ordinary test cases with `go test -short ./...`, so CI checks them on every
 pull request without running the fuzzer itself.
 
+`FuzzRecvFrame` in `framing_fuzz_test.go` does the same for the step before the
+parsers: reading `DATA_LENGTH`, the CAS info and the body from the socket.
+
 To search for new failing inputs, run the fuzzer locally for a bounded time.
-CI does not run this step:
+Pull request CI does not run this step; the `Fuzz` workflow can be started by hand
+from the Actions tab.
 
 ```bash
 go test -run '^$' -fuzz '^FuzzParseReplies$' -fuzztime 60s .
+go test -run '^$' -fuzz '^FuzzRecvFrame$' -fuzztime 60s .
 ```
 
 When the fuzzer finds a failing input, Go writes it to
-`testdata/fuzz/FuzzParseReplies/` and prints the command that reruns it, of the
-form `go test -run 'FuzzParseReplies/<file name>' .`. Commit that file together
+`testdata/fuzz/<target>/` and prints the command that reruns it, of the
+form `go test -run '<target>/<file name>' .`. Commit that file together
 with the fix: from then on, `go test` runs it as a regression case on every pull
 request.
 

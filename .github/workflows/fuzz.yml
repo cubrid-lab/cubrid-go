@@ -1,0 +1,41 @@
+name: Fuzz
+
+# Manual only: pull requests already run the seed inputs through `go test`.
+on:
+  workflow_dispatch:
+    inputs:
+      fuzztime:
+        description: Time to fuzz each target (Go duration)
+        default: 10m
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [FuzzParseReplies, FuzzRecvFrame]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.22"
+      - name: Fuzz ${{ matrix.target }}
+        env:
+          FUZZTIME: ${{ inputs.fuzztime }}
+          TARGET: ${{ matrix.target }}
+        run: go test -run '^$' -fuzz "^${TARGET}\$" -fuzztime "$FUZZTIME" .
+      - name: Keep the failing input
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: testdata/fuzz/
+          if-no-files-found: ignore
