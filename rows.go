@@ -61,6 +61,10 @@ func (r *rows) Columns() []string {
 //
 // If the rows were the last ones fetching with a stmt that has been closed
 // meanwhile, Close sends that stmt's deferred CLOSE_REQ.
+//
+// If the caller stops before the last row of a query with several statements,
+// Close also commits the text, and returns the error if that fails; see
+// conn.queryTextLocked.
 func (r *rows) Close() error {
 	if r.closed {
 		return nil
@@ -72,17 +76,16 @@ func (r *rows) Close() error {
 	if r.stmt != nil {
 		r.detachStmt()
 	}
+	// CLOSE_REQ may reconnect; hold the conn mutex like every other request
+	// path, so the request and its reply are not split by another request on
+	// this connection and a reconnect cannot replace the socket under one.
+	r.conn.mu.Lock()
+	defer r.conn.mu.Unlock()
 	if r.closeHandle && r.queryHandle > 0 {
-		// CLOSE_REQ may reconnect; hold the conn mutex like every other
-		// request path, so the request and its reply are not split by another
-		// request on this connection and a reconnect cannot replace the
-		// socket under one.
-		r.conn.mu.Lock()
-		defer r.conn.mu.Unlock()
 		r.conn.closeQueryHandle(r.queryHandle, r.generation)
 		r.queryHandle = 0
 	}
-	return nil
+	return r.conn.commitTextIfReadLocked(0)
 }
 
 // detachStmt stops counting these rows as a user of their stmt's handle,
@@ -234,6 +237,12 @@ func (r *rows) fetch() (*FetchResult, error) {
 	res, err := ParseFetch(resp, r.columns, r.stmtType)
 	if err != nil {
 		return nil, c.replyErr(err)
+	}
+	if res.TupleCount == 0 || r.fetchedCount+res.TupleCount >= r.totalCount {
+		// These were the last rows, which nothing on the server serves any more.
+		if err := c.commitTextIfReadLocked(1); err != nil {
+			return nil, err
+		}
 	}
 	return res, nil
 }

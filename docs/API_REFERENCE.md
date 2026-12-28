@@ -248,6 +248,23 @@ example `SELECT 1; SELECT 2`), the rows are those of the **first** statement.
 The results of the later statements are not available: the driver does not
 implement `driver.RowsNextResultSet`, so `rows.NextResultSet()` returns false.
 
+With autocommit on, the driver commits the whole text as soon as it has
+received the last row, or when you close the rows before that. CUBRID does this
+itself only for a text with one statement. Always close the rows, or read them
+to the end, and check `rows.Err()` and the error of `rows.Close()`: if the
+`COMMIT` fails, `Query`, `rows.Err()` or `rows.Close()` returns an error that
+says that the statements ran, and the connection is discarded.
+
+- In a transaction, and with `autocommit=false`, the driver commits nothing.
+- If other rows are open on the same `sql.Conn`, the text is committed when the
+  last of them is closed, because a `COMMIT` would end them.
+- Until then the work is not safe: it is undone if the connection is lost or if
+  another statement on the same `sql.Conn` fails. If you start a transaction
+  there, the work becomes a part of it.
+
+This is about a query without arguments. In a prepared statement, or with
+arguments, CUBRID runs only the first statement of the text.
+
 ### db.Exec
 
 Execute INSERT, UPDATE, DELETE, or DDL statements:
