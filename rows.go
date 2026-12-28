@@ -113,6 +113,11 @@ func (r *rows) Next(dest []driver.Value) error {
 
 	// Buffer exhausted; fetch more rows from the server if available.
 	if r.exhausted {
+		if returnsCallValue(r.stmtType) && r.fetchedCount < r.totalCount {
+			// The server announced a value that can no longer be read. An
+			// empty result would pass for a CALL without a value.
+			return errCallValueClosed
+		}
 		return io.EOF
 	}
 

@@ -615,7 +615,157 @@ func (c *conn) execSQL(sql string) (*PrepareAndExecuteResult, error) {
 	if err != nil {
 		return nil, c.replyErr(err)
 	}
+	if returnsCallValue(res.StatementType) {
+		value, err := c.finishCall(res.QueryHandle, res.Columns, res.StatementType, res.ResultInfos, res.TotalTupleCount, len(res.Rows))
+		if err != nil {
+			c.closeCallHandle(res.QueryHandle)
+			return nil, err
+		}
+		res.Rows = append(res.Rows, value...)
+		res.TupleCount = len(res.Rows)
+	}
 	return res, nil
+}
+
+// returnsCallValue reports whether a statement of type stmtType returns the
+// value of a call: one row that the CAS announces in the EXECUTE reply and
+// sends only in reply to FETCH.
+func returnsCallValue(stmtType int) bool {
+	return stmtType == StmtCall || stmtType == StmtCallSP || stmtType == StmtEvaluate
+}
+
+// finishCall completes a CALL or EVALUATE that has just been executed as
+// query handle qh of the current session: it fetches the rows the reply
+// announced and did not carry, and returns them.
+//
+// With autocommit on, the CAS commits such a statement only when its last row
+// has been fetched, not when it runs. Without the FETCH, the work of the
+// procedure would stay uncommitted behind a successful Exec, and would be lost
+// if the connection closed next. If CAS_INFO still reports an open transaction
+// afterwards, finishCall commits it. The statement has run by then, so an
+// error from here leaves its outcome unknown and is never driver.ErrBadConn;
+// nothing is repeated.
+//
+// If the reply already reports that no transaction is open, the text held more
+// statements and a later one made the CAS commit all of them while it executed
+// the text. That closed the result of the CALL: there is nothing left to
+// commit, and a FETCH would be refused and open a new transaction. finishCall
+// then sends nothing and returns no rows; Exec succeeds, and rows.Next reports
+// the missing value.
+//
+// A ROLLBACK in the same text closes that result too, but the reply still
+// reports an open transaction. A FETCH would be refused, or would read the
+// result of a later statement as the value, so none is sent. infos, the
+// statements of the text, shows the ROLLBACK. The caller holds c.mu.
+func (c *conn) finishCall(qh int, columns []ColumnMetaData, stmtType int, infos []ResultInfo, total, have int) ([][]interface{}, error) {
+	if c.casInfo[0] == casInfoStatusOutTran {
+		return nil, nil
+	}
+	for _, info := range infos {
+		if info.StmtType == StmtRollbackWork {
+			total = have
+		}
+	}
+	var fetched [][]interface{}
+	var missing error
+	for have+len(fetched) < total {
+		resp, err := c.roundTripAfterCall(WriteFetch(qh, have+len(fetched), defaultFetchSize, c.casInfo))
+		if err != nil {
+			return nil, c.afterCallErr("reading its value", err)
+		}
+		res, err := ParseFetch(resp, columns, stmtType)
+		if err != nil {
+			err = c.replyErr(err)
+			if c.autoCommit && c.casInfo[0] != casInfoStatusOutTran {
+				// The work of the CALL is uncommitted. The next request on this
+				// session would run in the same transaction.
+				c.retireTransport()
+			}
+			return nil, c.afterCallErr("reading its value", err)
+		}
+		if len(res.Rows) == 0 {
+			// The CALL ran, so its work is still committed below, but an empty
+			// result would pass for a CALL without a value.
+			missing = c.afterCallErr("reading its value", &OperationalError{CubridError{Code: -1,
+				Message: fmt.Sprintf("the server sent %d of %d announced rows", have+len(fetched), total)}})
+			break
+		}
+		fetched = append(fetched, res.Rows...)
+	}
+	if c.autoCommit && c.casInfo[0] != casInfoStatusOutTran {
+		resp, err := c.roundTripAfterCall(WriteEndTran(TxCommit, c.casInfo))
+		if err != nil {
+			return nil, c.afterCallErr("committing it", err)
+		}
+		if err := ParseSimpleResponse(resp); err != nil {
+			// The session may still hold the open transaction.
+			c.retireTransport()
+			return nil, c.afterCallErr("committing it", err)
+		}
+	}
+	if missing != nil {
+		return nil, missing
+	}
+	return fetched, nil
+}
+
+// roundTripAfterCall is roundTrip for the requests that a CALL adds. Like
+// the FETCH of rows and like Commit, each is bounded by the DSN readTimeout
+// (when set) as well as by the request's deadline.
+func (c *conn) roundTripAfterCall(req []byte) ([]byte, error) {
+	if c.readTimeout > 0 {
+		deadline := time.Now().Add(c.readTimeout)
+		if !c.reqDeadline.IsZero() && c.reqDeadline.Before(deadline) {
+			deadline = c.reqDeadline
+		}
+		_ = c.setSocketDeadline(deadline)
+		defer func() { _ = c.setSocketDeadline(c.reqDeadline) }()
+	}
+	return c.roundTrip(req)
+}
+
+// closeCallHandle releases the handle of a CALL that finishCall failed for. It
+// must not hold back that error, so it is one exchange, bounded like the others.
+// It sends no CHECK_CAS first and never reconnects: if the CAS does not answer,
+// roundTrip retires the connection.
+func (c *conn) closeCallHandle(qh int) {
+	if c.closed {
+		return
+	}
+	if resp, err := c.roundTripAfterCall(WriteCloseReqHandle(qh, c.casInfo)); err == nil {
+		_ = c.replyErr(ParseSimpleResponse(resp))
+	}
+}
+
+// callRanError is a failure that follows an executed CALL. ctxErrOr keeps it
+// when the request's context has ended, because the caller must learn that the
+// CALL ran. It never matches driver.ErrBadConn, on which database/sql would run
+// the CALL again.
+type callRanError struct {
+	msg   string
+	cause error
+}
+
+func (e *callRanError) Error() string { return e.msg }
+func (e *callRanError) Unwrap() error { return e.cause }
+
+// errCallValueClosed is what reading the value of a CALL or EVALUATE returns
+// when a later statement of the same text closed its result; see finishCall.
+var errCallValueClosed = &callRanError{
+	msg: "cubrid: every statement of this query ran, do not run it again; " +
+		"with autocommit on, all work that it did not roll back is committed; " +
+		"the value of the CALL or EVALUATE is not available, because a later statement closed its result",
+}
+
+func (c *conn) afterCallErr(step string, err error) error {
+	if ctxErr := c.requestErr(); ctxErr != nil {
+		return &callRanError{fmt.Sprintf("cubrid: the CALL ran, but %s was interrupted: %v (%v)", step, ctxErr, err), ctxErr}
+	}
+	if errors.Is(err, driver.ErrBadConn) {
+		err = &OperationalError{CubridError{Code: -1,
+			Message: "connection lost after the CALL ran, while " + step + "; execution outcome unknown and unsafe to retry"}}
+	}
+	return &callRanError{fmt.Sprintf("cubrid: the CALL ran, but %s failed: %v", step, err), err}
 }
 
 // fetchLastInsertID retrieves the last auto-generated ID via SQL.
@@ -943,10 +1093,7 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []driver.Nam
 
 	res, err := c.execSQL(query)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
-		return nil, err
+		return nil, ctxErrOr(ctx, err)
 	}
 	// The reply has arrived, so the request completed: return its result
 	// even if ctx ended meanwhile. Only a request whose reply was still
@@ -1000,10 +1147,7 @@ func (c *conn) ExecContext(ctx context.Context, query string, args []driver.Name
 
 	res, err := c.execSQL(query)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
-		return nil, err
+		return nil, ctxErrOr(ctx, err)
 	}
 	// The reply has arrived, so the request completed: return its result
 	// even if ctx ended meanwhile. Only a request whose reply was still
