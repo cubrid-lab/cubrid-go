@@ -14,7 +14,7 @@ Use this repository's own versioned `docs/releases/vX.Y.Z.md` descriptions as th
 
 The read-only CI gate checks Markdown structure, summaries, obvious duplicates, raw generated bullets and links. It cannot prove factual correctness, semantics, author identity or GitHub body equality; review these manually against the tagged code and release history.
 
-Historical release-note checks on push and manual dispatch validate the source with read-only permissions. Publication is a separate maintainer action.
+No workflow publishes a note or changes a GitHub Release. Publication is a separate maintainer action.
 
 ### Correct an existing public body
 

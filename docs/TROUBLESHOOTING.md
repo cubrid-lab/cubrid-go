@@ -503,7 +503,10 @@ for rows.Next() {
 Symptoms: queries hang or return `driver.ErrBadConn`.
 
 ```go
-db, _ := sql.Open("cubrid", dsn)
+db, err := sql.Open("cubrid", dsn)
+if err != nil {
+    log.Fatal(err)
+}
 
 // Set pool limits
 db.SetMaxOpenConns(25)   // Prevent unlimited connections

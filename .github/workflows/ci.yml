@@ -77,8 +77,8 @@ jobs:
         run: go tool cover -func=coverage.out
 
   # Ordinary PR/main live check: one CUBRID 11.4 server. This does not verify
-  # 10.x, 11.0 or 11.2; older versions are not covered by any automated job
-  # yet, which is the planned release gate (#63).
+  # 10.2, 11.0 or 11.2. A maintainer starts release-preflight.yml to run the
+  # same live tests on all four versions for a release candidate.
   integration:
     runs-on: ubuntu-latest
     needs: [lint, test]

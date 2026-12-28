@@ -94,17 +94,17 @@ the note. See [RELEASE_NOTES_QUALITY.md](RELEASE_NOTES_QUALITY.md).
   `scripts/release_notes_quality.py` (run on the PR) rejects generated `* `
   bullets and section names such as `BREAKING CHANGES` (use `Upgrade notes`),
   and each entry needs a `by @username` credit.
-- `sync-release-notes.yml` runs only **after** the merge, on `main`, and fails
-  if any note contains `github.com/cubrid-labs/`. The PR check does not catch
-  this. In the note, name the old module path without the `github.com/`
-  prefix, or link to the upgrade notes of the release note that
-  introduced the move (`docs/releases/v0.3.0.md#upgrade-notes`).
+- The same check rejects any `github.com/cubrid-labs/` link, a credit that does
+  not end its entry, and an entry wrapped over two lines. In the note, name the
+  old module path without the `github.com/` prefix, or link to the upgrade
+  notes of the release note that introduced the move
+  (`docs/releases/v0.3.0.md#upgrade-notes`).
 - Date the note's heading (`## vX.Y.Z (YYYY-MM-DD)`) with the planned tag
   date. If the tag slips to another day, correct the date in a follow-up
-  `docs:` PR; after it merges, `sync-release-notes.yml` updates the existing
-  GitHub Release description.
-- Merging the note before the tag exists is safe: the sync workflow skips
-  versions that have no GitHub Release.
+  `docs:` PR. No workflow copies a note to GitHub: if the Release already exists,
+  update its description with the procedure in
+  [HISTORICAL_RELEASE_BODY_REPAIRS.md](HISTORICAL_RELEASE_BODY_REPAIRS.md).
+- Merging the note before the tag exists is safe: step 4 is what publishes it.
 - The README's "Import path change" link points to
   `docs/releases/v0.3.0.md#upgrade-notes`, the note of the first release under
   the new module path. Keep it there: a `CHANGELOG.md#upgrade-notes` anchor
@@ -159,8 +159,21 @@ Do not merge a Release PR that shows the same change twice or leaves the old
 
 ### 3. Preflight and merge
 
-Run the release preflight from [RELEASE_POLICY.md](RELEASE_POLICY.md) on the
-Release PR head, including the real CUBRID gate, then squash-merge it. Before
+Run **Actions → Release preflight** with the full SHA of the Release PR head.
+It has read access only and never tags or publishes. For that exact commit it runs:
+
+- `go vet` and the offline tests with the race detector, for the driver and the dialector
+- the live tests with the race detector on CUBRID 10.2, 11.0, 11.2 and 11.4. A run fails when no
+  live test passed, when one was skipped, or when the server is not the expected version
+- a query from an empty Go module that requires the commit without a `replace` line
+
+Only the `gate` job counts: a failed, skipped or cancelled job is not a pass. Each live job keeps
+the commit, Go version, server version, image digest and the names of the tests that passed. Copy
+the verified server versions into the release note and name what was not checked. The same live
+tests run locally with `scripts/live_tests.sh <version> <evidence file>`.
+
+The rest of the preflight in [RELEASE_POLICY.md](RELEASE_POLICY.md) stays a manual review. Then
+squash-merge the Release PR. Before
 tagging, confirm that the merge commit has the reviewed content:
 `git diff <release-pr-head> <merge-commit>` must be empty.
 

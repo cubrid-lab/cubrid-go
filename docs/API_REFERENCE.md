@@ -9,6 +9,7 @@ Complete reference for the `cubrid-go` pure Go database driver.
 - [DSN Format](#dsn-format)
 - [database/sql Interface](#databasesql-interface)
   - [sql.Open](#sqlopen)
+  - [sql.OpenDB with a Config](#sqlopendb-with-a-config)
   - [db.Query / db.QueryRow](#dbquery--dbqueryrow)
   - [db.Exec](#dbexec)
   - [db.Prepare](#dbprepare)
@@ -136,7 +137,8 @@ cubrid-go implements the standard `database/sql/driver` interfaces:
 
 | Interface | Implementation | Description |
 |:----------|:---------------|:------------|
-| `driver.Driver` | `Driver` | Parses DSN, creates connections |
+| `driver.Driver`, `driver.DriverContext` | `Driver` | Parses the DSN, creates a connector |
+| `driver.Connector` | returned by `NewConnector` and `Driver.OpenConnector` | Creates connections from one configuration |
 | `driver.Conn` | `conn` | TCP connection to CAS broker |
 | `driver.Stmt` | `stmt` | Server-side prepared statement |
 | `driver.Rows` | `rows` | Lazy result set with server-side cursor |
@@ -164,7 +166,38 @@ if err := db.Ping(); err != nil {
 }
 ```
 
-> **Note**: `sql.Open` does NOT immediately connect. The first actual TCP connection happens on the first query or `Ping()`.
+> **Note**: `sql.Open` does NOT immediately connect. The first actual TCP connection happens on the first query or `Ping()`. It does parse the DSN, once for the whole pool, so an invalid DSN is an error of `sql.Open` itself.
+
+The context of the call that needs a new connection (`PingContext`, `QueryContext`, `Conn` and so on) also bounds the dial and the handshake of that connection, together with the DSN `timeout`. If the context ends first, the call returns the context's error and the socket is closed. The exception is a call that waits because `SetMaxOpenConns` is reached: `database/sql` may open the next connection in the background with a context of its own. The waiting call still returns when its context ends, but that dial and handshake are then bounded by `timeout` alone, so keep `timeout` above `0`.
+
+### sql.OpenDB with a Config
+
+`NewConnector` takes the same settings as typed fields instead of a DSN, so a password or database name needs no percent-encoding:
+
+```go
+cfg := cubrid.NewConfig() // localhost:33000, autocommit on, timeout 30s, no read timeout
+cfg.Host = "db.example.com"
+cfg.Database = "production"
+cfg.User = "app"
+cfg.Password = os.Getenv("CUBRID_PASSWORD")
+
+connector, err := cubrid.NewConnector(cfg)
+if err != nil {
+    log.Fatal(err)
+}
+db := sql.OpenDB(connector)
+defer db.Close()
+```
+
+| Field | DSN part | Checked by `NewConnector` |
+|:------|:---------|:--------------------------|
+| `Host`, `Port` | host and port | host not empty, port 1 to 65535 |
+| `Database` | path | not empty |
+| `User`, `Password` | user information | |
+| `AutoCommit` | `autocommit` | |
+| `Timeout`, `ReadTimeout` | `timeout`, `readTimeout` | not negative; `0` means no bound |
+
+Start from `NewConfig()`. A `cubrid.Config{...}` literal has Go's zero values where a field is left out: autocommit off and no timeout. Printing a `Config` or a connector, logging it with `log/slog` and encoding a `Config` as JSON leave the password out (decoding JSON does not set it either). Two cases still show it: a `Config` in an unexported field of your own struct printed with `%v` or `%+v`, and other encoders such as gob and XML. `NewConnector` keeps a copy, so changing the `Config` afterwards does not change the pool.
 
 ### db.Query / db.QueryRow
 
@@ -335,7 +368,10 @@ Ping sends a `GET_DB_VERSION` request (FC=15) to the server and expects a versio
 cubrid-go uses Go's built-in `database/sql` connection pool. Configure it after `sql.Open`:
 
 ```go
-db, _ := sql.Open("cubrid", dsn)
+db, err := sql.Open("cubrid", dsn)
+if err != nil {
+    log.Fatal(err)
+}
 
 // Maximum number of open connections (default: unlimited)
 db.SetMaxOpenConns(25)
@@ -517,12 +553,31 @@ When reading result rows, the driver returns these Go types:
 | `DATE` | `time.Time` | Normalized to UTC |
 | `TIME` | `time.Time` | Normalized to UTC |
 | `TIMESTAMP`, `DATETIME` | `time.Time` | Normalized to UTC |
+| zero date (`0000-00-00`) of any type above or with a time zone | not supported | Reading it returns an error that names the column, because `time.Time` has no such value. Select `CAST(column AS VARCHAR)`, or `NULLIF(column, DATE'0000-00-00')` to read it as `NULL`. The error ends the result set at that row: `database/sql` closes the rows, so the later rows are not read, even if the program does not use the date column. Change the query; the row cannot be skipped |
 | `BIT`, `BIT VARYING` | `[]byte` | An empty value is an empty, non-nil `[]byte`, not `nil` |
 | `BLOB`, `CLOB` | not supported yet | Reading a non-NULL value returns an error, because the cell holds the server's LOB locator and the driver does not read LOB data yet ([#115](https://github.com/cubrid-lab/cubrid-go/issues/115)). Select `BLOB_TO_BIT(column)` or `CLOB_TO_CHAR(column)` instead |
 | `TIMESTAMPTZ`, `TIMESTAMPLTZ`, `DATETIMETZ`, `DATETIMELTZ` | `time.Time` | In the zone the server sends: a fixed offset (`+09:00`) or a named region (`Asia/Seoul`), **not** normalized to UTC. A named region needs a zone database (the system's, or `import _ "time/tzdata"`); without one, reading the value returns an error. For a named region the instant follows Go's zone database, which can differ from the server's |
 | `SET`, `MULTISET`, `SEQUENCE` | not supported yet | `rows.Next` (and `Scan`) returns `cubrid: column "<name>": SET values are not supported yet` (or `MULTISET`, `SEQUENCE`); the connection stays usable. `ColumnTypeDatabaseTypeName` reports `SET`, `MULTISET` or `SEQUENCE`. A collection literal such as `{1,2,3}` is a `SEQUENCE`. The Go mapping is to be decided in [#70](https://github.com/cubrid-lab/cubrid-go/issues/70) |
 | `ENUM` | `string` | |
 | `NULL` | `nil` | |
+
+### Column Metadata
+
+`rows.ColumnTypes()` returns one `*sql.ColumnType` per column:
+
+| Method | Reports | `ok` is `false` for |
+|:-------|:--------|:--------------------|
+| `DatabaseTypeName()` | the CUBRID type name | |
+| `ScanType()` | the Go type of the table above. `interface {}` for `BLOB`, `CLOB`, collections, a column without a type (`SELECT NULL`, `SELECT ?`) and `CALL` results | |
+| `Length()` | the declared length: characters for `CHAR` and `VARCHAR`, bits for `BIT` and `BIT VARYING` | other types, and expressions whose length the server does not know |
+| `DecimalSize()` | precision and scale of `NUMERIC` | other types |
+| `Nullable()` | whether the column can be `NULL` | expressions, aggregates and derived columns, and a `NOT NULL` column in a statement with a join or `WITH ROLLUP` |
+
+- `ScanType()` is the type of non-NULL values. To read a column that can be
+  `NULL`, scan into a pointer or a `sql.Null*` type.
+- The server sends the declaration of a table column, not the nullability of
+  the result. An outer join or `WITH ROLLUP` can return `NULL` for a `NOT NULL`
+  column, so the driver reports that column's nullability as unknown there.
 
 ---
 
@@ -665,7 +720,10 @@ Retrieve the CUBRID server version string:
 
 ```go
 // Using the underlying driver connection
-db, _ := sql.Open("cubrid", dsn)
+db, err := sql.Open("cubrid", dsn)
+if err != nil {
+    log.Fatal(err)
+}
 conn, err := db.Conn(context.Background())
 if err != nil {
     log.Fatal(err)

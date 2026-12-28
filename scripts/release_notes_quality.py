@@ -21,6 +21,10 @@ ALLOWED = {
     "Documentation", "CI", "Tests",
 }
 RAW_GENERATED = re.compile(r"^(?:\*\s+|-\s+\*\*(?:feat|fix|chore|ci|docs|test):)", re.I)
+# The organization was renamed, so a link to the old path is stale. Name the old
+# module path without the `github.com/` prefix.
+STALE_LINK = "github.com/cubrid-labs/"
+BYLINE_AT_END = re.compile(r" by @[A-Za-z0-9-]+(?: \(first contribution 🎉\))?$")
 # User-facing changes need credit on their own entry; compatibility warnings
 # may instead describe constraints without claiming that someone implemented them.
 ATTRIBUTED_SECTIONS = {
@@ -55,6 +59,8 @@ def violations(text: str, version: str, repository: str) -> list[str]:
         if title not in ALLOWED:
             errors.append(f"nonstandard section: {title}")
 
+    if STALE_LINK in text:
+        errors.append(f"stale organization link: {STALE_LINK}")
     full = [line for line in lines if line.startswith("**Full Changelog:**")]
     if len(full) != 1 or lines[-1] != full[0]:
         errors.append("expected exactly one Full Changelog link at the end")
@@ -67,6 +73,10 @@ def violations(text: str, version: str, repository: str) -> list[str]:
             or links[0].endswith(f"...{version}")
         ):
             errors.append("Full Changelog must end at this version's tag")
+
+    outside = lines[: sections[0][0]] if sections else lines
+    if any(line.startswith(("- ", "* ")) for line in outside):
+        errors.append("list entry outside a section")
 
     seen: set[str] = set()
     bullets = 0
@@ -85,10 +95,15 @@ def violations(text: str, version: str, repository: str) -> list[str]:
                 r"\bby @[A-Za-z0-9][A-Za-z0-9-]*\b", line
             ):
                 errors.append(f"missing contributor credit under {title}")
+            if " by @" in line and not BYLINE_AT_END.search(line):
+                errors.append(f"contributor credit is not at the end of the entry under {title}")
             key = re.sub(r"\s+", " ", line.strip().casefold())
             if key in seen:
                 errors.append(f"duplicate bullet under {title}")
             seen.add(key)
+    for line, following in zip(lines, lines[1:]):
+        if line.startswith("- ") and following.startswith("  "):
+            errors.append(f"wrapped list entry: {line[:60]}")
     if not bullets:
         errors.append("no changes described")
     if " by @" not in text:
