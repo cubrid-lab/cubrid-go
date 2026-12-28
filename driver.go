@@ -13,6 +13,14 @@
 //	import "github.com/cubrid-lab/cubrid-go/dialector"
 //
 //	db, err := gorm.Open(cubrid.Open("cubrid://dba:@localhost:33000/demodb"), &gorm.Config{})
+//
+// # Protocol code
+//
+// The exported identifiers of packet.go, protocol.go and constants.go are the
+// driver's own implementation of the CAS wire protocol: the Write* and Parse*
+// functions, their result types, PacketReader, PacketWriter, ColumnMetaData,
+// ResultInfo and all constants. They are internal although they are exported.
+// Do not use them: any 0.x release may change or remove them.
 package cubrid
 
 import (

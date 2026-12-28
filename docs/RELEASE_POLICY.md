@@ -21,6 +21,8 @@ Use SemVer for **each publicly distributed package/module/crate**. A compatibili
 | Backward-compatible defect, security, documentation or tooling fix | PATCH when published behavior remains compatible | PATCH |
 | Internal-only code/documentation without user-visible change | No release required unless part of a reviewed release batch | Same |
 
+During 0.x, "public API" does not include the exported protocol code (packet builders, parsers and constants). [Exported Protocol Code](API_REFERENCE.md#exported-protocol-code) lists it. Changing it needs no MINOR version, but the release notes name the change. Moving it out of the package is a separate decision ([#112](https://github.com/cubrid-lab/cubrid-go/issues/112)).
+
 A severe correctness defect is repaired promptly; explain any observable change, regression tests and consumer impact. Do not conceal an incompatible change as PATCH. Do not infer compatibility from unchanged type signatures alone: SQL meaning, column value mapping and schema migration behavior can break applications.
 
 A release's **version, supported runtime/database ranges, published package exports, immutable tag and release notes must agree**. The new version is not considered released merely because a manifest was edited or a draft PR merged.

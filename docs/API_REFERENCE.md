@@ -23,6 +23,8 @@ Complete reference for the `cubrid-go` pure Go database driver.
 - [Error Types](#error-types)
 - [Server Version](#server-version)
 - [Result Interface](#result-interface)
+- [Protocol Details](#protocol-details)
+  - [Exported Protocol Code](#exported-protocol-code)
 
 ---
 
@@ -797,3 +799,22 @@ All messages use big-endian byte order. Framed responses follow this structure:
 | 15 | `GET_DB_VERSION` | Get server version (used for Ping) |
 | 31 | `CON_CLOSE` | Close the connection |
 | 41 | `PREPARE_AND_EXECUTE` | Prepare + execute in one round-trip; used only without arguments, as it cannot carry bound values |
+
+### Exported Protocol Code
+
+The package exports the code that builds and parses these messages, but not for
+use in applications. **It is internal: do not use it.** Any 0.x release, a patch
+release included, may change or remove it, because a protocol fix often has to
+change it. The release notes name such changes.
+
+| Public API | Internal, although exported |
+|:-----------|:----------------------------|
+| the driver name `cubrid` for `sql.Open`, and the DSN format | every `Write*` and `Parse*` function |
+| `Driver`, `Config`, `NewConfig`, `NewConnector` | `PacketWriter`, `PacketReader` |
+| `CubridError`, `IntegrityError`, `ProgrammingError`, `OperationalError` | `ColumnMetaData`, `ResultInfo` and the types that end in `Result` |
+| `InterpolateArgs`, `FormatValue` | every constant (`Func*`, `Type*`, `Stmt*`, `Size*` and the others in `constants.go`) |
+
+The public API follows the [release policy](RELEASE_POLICY.md#version-numbers). For
+column types use `rows.ColumnTypes()` from `database/sql` instead of `ColumnMetaData`.
+If your program needs one of the internal identifiers, please
+[open an issue](https://github.com/cubrid-lab/cubrid-go/issues/new/choose) and say what for.

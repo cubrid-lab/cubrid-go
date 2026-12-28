@@ -1,6 +1,8 @@
-// Package cubrid implements the CUBRID CAS broker protocol.
-// Packet structures mirror pycubrid's protocol.py.
 package cubrid
+
+// This file implements the CUBRID CAS broker protocol. Packet structures mirror
+// pycubrid's protocol.py. Its exported identifiers are internal, see the package
+// documentation in driver.go.
 
 import (
 	"bytes"
