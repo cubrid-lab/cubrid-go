@@ -334,6 +334,9 @@ func isWordByte(ch byte) bool {
 // ran. If execResultLocked fails, it has retired the connection. The caller
 // holds c.mu.
 func (c *conn) execResultLocked(session uint64, sql string, args []driver.Value, stmtType int, infos []ResultInfo) (driver.Result, error) {
+	if err := c.commitTextLocked(infos); err != nil {
+		return nil, err
+	}
 	res := &result{}
 	for _, info := range infos {
 		res.rowsAffected += int64(info.ResultCount)
@@ -346,6 +349,29 @@ func (c *conn) execResultLocked(session uint64, sql string, args []driver.Value,
 		res.lastInsertID, res.lastInsertIDErr = c.lastInsertIDLocked(session, parseInsert(sql), args, res.rowsAffected)
 	}
 	return res, nil
+}
+
+// commitTextLocked commits a text with several statements that the CAS has run
+// but not committed, although autocommit is on. That happens if the last
+// statement is a SELECT: the CAS keeps the transaction open for its result,
+// which Exec does not read. Without the COMMIT, the work of the other
+// statements would be lost if the connection closed next.
+func (c *conn) commitTextLocked(infos []ResultInfo) error {
+	onlyReads := !slices.ContainsFunc(infos, func(i ResultInfo) bool { return i.StmtType != StmtSelect })
+	if !c.autoCommit || c.casInfo[0] == casInfoStatusOutTran || len(infos) < 2 || onlyReads {
+		return nil
+	}
+	const ran = "the statements ran, but"
+	resp, err := c.roundTripBounded(WriteEndTran(TxCommit, c.casInfo))
+	if err != nil {
+		return c.afterRunErr(ran, "committing them", err)
+	}
+	if err := ParseSimpleResponse(resp); err != nil {
+		// The session may still hold the open transaction.
+		c.retireTransport()
+		return c.afterRunErr(ran, "committing them", err)
+	}
+	return nil
 }
 
 // lastInsertIDLocked returns the first key that ins has generated, or 0 if it

@@ -792,6 +792,10 @@ Which column is `AUTO_INCREMENT` is one more query, on the first `INSERT` into a
 - The user may insert into the table but not read it (`SELECT`).
 - Another session changes a column to or from `AUTO_INCREMENT` and keeps all column names (`ALTER TABLE ... MODIFY`, or a new table or view with the same columns). Connections that have already inserted into the table do not notice, and `LastInsertId` can also be 0 although a value was generated. Set `SetConnMaxLifetime` or restart the program after such a change.
 
+### Several statements in one text
+
+With autocommit on, `Exec` of a text such as `INSERT INTO t VALUES (1); SELECT 1` returns only after the work is committed. If the last statement is a `SELECT`, CUBRID keeps the transaction open for its result; the driver then sends `COMMIT`. If that fails, `Exec` returns an error that says that the statements ran, and the connection is discarded.
+
 ### RowsAffected
 
 Returns the number of rows affected by an INSERT, UPDATE, or DELETE statement.

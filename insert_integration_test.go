@@ -286,6 +286,76 @@ func TestInsertIntoRemoteTableIntegration(t *testing.T) {
 	}
 }
 
+// With autocommit on, Exec of a text with several statements commits them, even
+// if the last one is a SELECT, for whose result the CAS keeps the transaction
+// open.
+func TestAutocommittedTextIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	other := openIntegrationDB(t)
+	_, plain := newInsertTables(t, other)
+	rows := 0
+	for _, text := range []string{
+		"INSERT INTO " + plain + " VALUES (1); SELECT 1",
+		"INSERT INTO " + plain + " VALUES (1); SELECT LAST_INSERT_ID()",
+		"INSERT INTO " + plain + " VALUES (1); SELECT * FROM " + plain,
+		"SELECT 1; INSERT INTO " + plain + " VALUES (1); SELECT 1",
+		"INSERT INTO " + plain + " SELECT 1; SELECT 1",
+	} {
+		for name, run := range liveInsertPaths {
+			db := openIntegrationDB(t)
+			db.SetMaxOpenConns(1)
+			if _, err := run(t, db, text); err != nil {
+				t.Fatalf("%s: %s: %v", name, text, err)
+			}
+			if name != "autocommit, prepared" || !strings.HasPrefix(text, "SELECT") {
+				rows++ // PREPARE takes only the first statement of the text
+			}
+			if n := countRows(t, other, plain); n != rows {
+				t.Fatalf("%s: %s: %d rows seen by another session, want %d", name, text, n, rows)
+			}
+			assertNoOpenTransaction(t, db)
+			_ = db.Close()
+			if n := countRows(t, other, plain); n != rows {
+				t.Errorf("%s: %s: %d rows after the connection closed, want %d", name, text, n, rows)
+			}
+		}
+	}
+
+	// A transaction of the caller stays open.
+	tx, err := other.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec("INSERT INTO " + plain + " VALUES (1); SELECT 1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, other, plain); n != rows {
+		t.Errorf("%d rows after a rollback, want %d", n, rows)
+	}
+}
+
+// assertNoOpenTransaction checks that the server holds no transaction, and so no
+// locks, for the connection of db.
+func assertNoOpenTransaction(t *testing.T, db *sql.DB) {
+	t.Helper()
+	c, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	_ = c.Raw(func(dc any) error {
+		if status := dc.(*conn).casInfo[0]; status != casInfoStatusOutTran {
+			t.Errorf("the CAS reports an open transaction")
+		}
+		return nil
+	})
+}
+
 // Work that is open on the connection before an INSERT is neither undone nor
 // committed by the driver.
 func TestInsertKeepsTransactionIntegration(t *testing.T) {

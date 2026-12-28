@@ -590,6 +590,73 @@ func TestInsertLookupNotSent(t *testing.T) {
 	}
 }
 
+// Exec commits a text with several statements that the CAS leaves open although
+// autocommit is on.
+func TestAutocommittedTextIsCommitted(t *testing.T) {
+	const text = oneInsert + "; SELECT 1"
+	s := &insertServer{}
+	c := startInsert(t, s, true)
+	res, err := c.ExecContext(context.Background(), text, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := res.LastInsertId(); !errors.Is(err, errNoKeyBatch) {
+		t.Errorf("LastInsertId error = %v", err)
+	}
+	if got, want := s.stop(c), []string{"INSERT", "COMMIT", "CLOSE"}; !reflect.DeepEqual(got, want) || s.committed != 1 {
+		t.Errorf("requests %q, %d committed; want %q", got, s.committed, want)
+	}
+
+	s = &insertServer{}
+	c = startInsert(t, s, false)
+	if _, err := c.ExecContext(context.Background(), text, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := s.stop(c), []string{"INSERT", "CLOSE"}; !reflect.DeepEqual(got, want) || s.committed != 0 {
+		t.Errorf("in a transaction: requests %q, %d committed; want %q", got, s.committed, want)
+	}
+}
+
+// If the COMMIT of such a text fails, Exec fails, with an error on which
+// database/sql does not run the text again, and the connection is retired, so
+// that the open transaction ends.
+func TestAutocommittedTextWhoseCommitFails(t *testing.T) {
+	for _, answer := range []insertAnswer{answerOtherError, answerMalformed, answerNothing, closeInstead} {
+		s := &insertServer{answer: func(r string) insertAnswer {
+			if r == "COMMIT" {
+				return answer
+			}
+			return answerNormally
+		}}
+		c := startInsert(t, s, true)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if answer == answerNothing {
+			cancel()
+			ctx, cancel = context.WithTimeout(context.Background(), 50*time.Millisecond)
+		}
+		_, err := c.ExecContext(ctx, oneInsert+"; SELECT 1", nil)
+		if err == nil || errors.Is(err, driver.ErrBadConn) || !strings.Contains(err.Error(), "the statements ran, but committing them") ||
+			(answer == answerNothing) != errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("answer %d: error %v", answer, err)
+		}
+		if c.IsValid() {
+			t.Errorf("answer %d: the connection must be retired", answer)
+		}
+		if log := s.stop(c); count(log, "INSERT") != 1 || count(log, "COMMIT") != 1 {
+			t.Errorf("answer %d: requests %q", answer, log)
+		}
+		cancel()
+	}
+
+	// The connection is gone before the COMMIT can be sent.
+	s := &insertServer{}
+	c := startInsert(t, s, true)
+	c.socket = &closeAtRequest{Conn: c.socket, at: FuncEndTran}
+	if _, err := c.ExecContext(context.Background(), oneInsert+"; SELECT 1", nil); err == nil || errors.Is(err, driver.ErrBadConn) {
+		t.Errorf("COMMIT not sent: error %v", err)
+	}
+}
+
 // closeAtRequest closes the connection instead of sending the request with
 // this function code.
 type closeAtRequest struct {
