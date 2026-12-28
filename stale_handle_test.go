@@ -64,6 +64,9 @@ type fakeCAS struct {
 	// executeBodies records the body (after the function code) of every
 	// EXECUTE request, in order, so tests can check the bound values.
 	executeBodies [][]byte
+	// replay, when set, answers with a recorded session instead of the
+	// hand-built replies below; see replay_test.go.
+	replay *sessionReplay
 }
 
 func newFakeCAS(t *testing.T) *fakeCAS {
@@ -140,6 +143,10 @@ func (f *fakeCAS) serve(session int, nc net.Conn) {
 		return
 	}
 	if _, err := io.ReadFull(nc, make([]byte, len(WriteOpenDatabase("", "", "")))); err != nil {
+		return
+	}
+	if f.replay != nil {
+		f.replay.serve(nc)
 		return
 	}
 	open := newPacketWriter()
