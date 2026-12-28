@@ -13,7 +13,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"syscall"
 )
 
 // magicStringTLS opens the client hello in place of MagicString to ask the
@@ -48,20 +47,26 @@ func (c *conn) brokerRejection(code int) error {
 	return &OperationalError{CubridError{Code: code, Message: msg}}
 }
 
-// parseTLSOptions reads the DSN options whose names start with "tls" into cfg.
+// parseTLSOptions reads the DSN options whose names start with "tls" into cfg
+// and refuses the names that other drivers use for TLS.
 // Anything it does not understand is an error, also where another option would
 // be ignored: the caller asked for TLS in some form, and ignoring that would
 // send the password in plain text. Errors contain no option value and no
 // unknown name, as for the other options.
 func (cfg *config) parseTLSOptions(rawQuery string) error {
 	q, err := url.ParseQuery(rawQuery)
-	if err != nil && strings.Contains(strings.ToLower(rawQuery), "tls") {
+	if err != nil && (strings.Contains(strings.ToLower(rawQuery), "tls") || strings.Contains(strings.ToLower(rawQuery), "ssl")) {
 		// ParseQuery leaves out the pairs it cannot parse, for example all of
 		// "timeout=5s;tls=true".
 		return errors.New("cubrid: invalid DSN: malformed options; separate them with & and percent-encode special characters")
 	}
 	for key, values := range q {
-		if !strings.HasPrefix(strings.ToLower(key), "tls") {
+		name := strings.ToLower(key)
+		if strings.HasPrefix(name, "ssl") || name == "usessl" {
+			// The names of the JDBC driver, for example.
+			return errors.New("cubrid: unknown TLS option in the DSN: this driver uses tls=true, tlsCA and tlsServerName")
+		}
+		if !strings.HasPrefix(name, "tls") {
 			continue
 		}
 		if key != "tls" && key != "tlsCA" && key != "tlsServerName" {
@@ -132,7 +137,9 @@ func (c *conn) startTLS(ctx context.Context, addr string) error {
 	if err := tc.HandshakeContext(ctx); err != nil {
 		msg := "TLS handshake with " + addr
 		var notTLS tls.RecordHeaderError
-		if errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.As(err, &notTLS) {
+		var op *net.OpError // a reset arrives as a failed read
+		reset := errors.As(err, &op) && op.Op == "read" && !op.Timeout() && !errors.Is(err, net.ErrClosed)
+		if errors.Is(err, io.EOF) || reset || errors.As(err, &notTLS) {
 			msg += ": the server did not start TLS; its CAS log has the cause, such as an expired or unreadable certificate"
 		}
 		return fmt.Errorf("%w: %w", &OperationalError{CubridError{Code: -1, Message: msg}}, err)

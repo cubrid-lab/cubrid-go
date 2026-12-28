@@ -114,6 +114,7 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&rea
 | Invalid `tls` value | `cubrid: invalid tls: invalid syntax (use true or false)` |
 | Empty or repeated `tls`, `tlsCA` or `tlsServerName` | `cubrid: invalid tls: empty value` or `given more than once` |
 | Any other option that starts with `tls`, in any case (`TLS`, `tlsca`) | `cubrid: unknown tls option in the DSN: ...` |
+| `useSSL` and options that start with `ssl`, in any case, as the JDBC driver uses them | `cubrid: unknown TLS option in the DSN: ...` |
 | `tlsCA` or `tlsServerName` without `tls=true` | `cubrid: tlsCA and tlsServerName need tls=true` |
 | `tlsCA` file cannot be read or has no certificate | `cubrid: invalid tlsCA: cannot read the file: ...` or `the file has no PEM certificate` |
 | Options that cannot be parsed and contain `tls` | `cubrid: invalid DSN: malformed options; ...` |

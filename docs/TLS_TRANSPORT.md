@@ -26,7 +26,7 @@ On the server:
 2. **No password before a verified handshake.** Only the 10-byte client hello and the broker's 4-byte answer are plain text. They contain no names and no secret.
 3. **No option to skip verification.** A server with the shipped certificate has to get its own first.
 4. **The connection that carries the session is protected**, on the broker port or, when the broker names another port, on that port.
-5. **Unclear options are errors.** `sql.Open` and `NewConnector` reject an unknown option that starts with `tls` (in any case), an empty or repeated one, `tlsCA` or `tlsServerName` without `tls=true`, and a `tlsCA` file that cannot be read or has no certificate.
+5. **Unclear options are errors.** `sql.Open` and `NewConnector` reject an unknown option that starts with `tls` (in any case), the names of the JDBC driver (`useSSL`, `sslmode`, `sslca`), an empty or repeated one, `tlsCA` or `tlsServerName` without `tls=true`, and a `tlsCA` file that cannot be read or has no certificate.
 6. **A reconnect uses the same settings.** The `tlsCA` file is read once, by `sql.Open` or `NewConnector`; to use a changed file, open the pool again.
 7. **Limits are the same as for plain connections.** `timeout` and the caller's context bound the TLS handshake, and an abandoned connection is closed at once.
 
