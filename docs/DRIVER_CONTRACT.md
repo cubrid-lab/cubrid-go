@@ -124,6 +124,16 @@ An error for one value affects that row only. The connection stays usable.
 
 **Known gap.** CUBRID accepts the zero date. `DATE'0000-00-00'` and `DATETIME'0000-00-00 00:00:00'` read as 30 November of the year before year 0, with no error. Go's `time` package cannot represent that value, and the zero `time.Time` is a valid CUBRID date, so the rule above asks for an error that names the column.
 
+### Collections
+
+`SET`, `MULTISET` and `SEQUENCE` stay an error until a decoder exists. The proposed mapping for that decoder:
+
+- `Scan` into `string` or `any` gives a CUBRID literal, for example `{1, 2, 2}` or `{'it''s', NULL}`. `database/sql` has no list type, and this text can be used in SQL again.
+- An exported type that implements `sql.Scanner` gives the kind and the elements as Go values, with the rules of the table above.
+- `SEQUENCE` keeps its order. `MULTISET` keeps duplicates. For `SET` and `MULTISET` the order is the server's and means nothing.
+- A `NULL` element is not the same as a missing element, and a `NULL` collection is not the same as `{}`.
+- Binding a collection stays an error until it has the same tests. Today the server refuses a string for a collection column.
+
 ### Binding
 
 | Go value | Sent as | Rule |
@@ -197,7 +207,8 @@ The release gate that runs the "blocks" rows on the exact commit is [#63](https:
 |:----|:------|
 | `Connector`: canceling `PingContext` or `QueryContext` does not stop the dial of a new connection. With `timeout=3s` and a server that does not answer, a 200 ms context returned after 3 s | needs an issue |
 | `SessionResetter`: with `autocommit=false`, an uncommitted `INSERT` was visible to the next user of the pool and was committed by that user's `Commit` | needs an issue |
-| Zero dates read as a wrong date | needs an issue |
+| Zero dates read as a wrong date | [#177](https://github.com/cubrid-lab/cubrid-go/pull/177) |
 | `LastInsertId` for tables without `AUTO_INCREMENT` | [#111](https://github.com/cubrid-lab/cubrid-go/issues/111) |
+| Decoding collections | needs an issue |
 | `BLOB` and `CLOB` content | [#115](https://github.com/cubrid-lab/cubrid-go/issues/115) |
 | Exported wire functions are not part of this contract | [#112](https://github.com/cubrid-lab/cubrid-go/issues/112) |
