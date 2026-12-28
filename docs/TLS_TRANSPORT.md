@@ -68,6 +68,8 @@ Rules:
 5. **The handshake is bounded** by the DSN `timeout` and by the request's context.
 6. **Errors say what to do.** -1103 names the mismatch between `tls` and the broker's `SSL` setting. A server that does not start TLS points to the CAS log.
 
+**A driver without this feature does not protect the password.** `parseDSN` ignores options that it does not know, so an older driver accepts a DSN with `tls=true`, connects in plain TCP to a broker with `SSL=OFF`, and reports no error. The rule "no fallback" starts with the first driver version that supports the option. That version is not known yet; it has to be named here and in the DSN reference when the feature is released, and an application that sets `tls=true` must require at least that version in its `go.mod`. A smaller change could come first: reject every `tls*` option until the feature exists. That protects only applications built with a version that has this check.
+
 No new dependency is needed: `crypto/tls` is in the standard library. `conn` already keeps its socket as a `net.Conn`, so framing, cancellation and handles stay as they are.
 
 One retry rule has to be reviewed with the code. `roundTrip` returns `driver.ErrBadConn` only when a write accepted 0 bytes. `tls.Conn.Write` can return 0 after part of a record reached the network. The server cannot decrypt a partial record, so the statement did not run, but this needs a test before it is relied on.
@@ -75,7 +77,7 @@ One retry rule has to be reviewed with the code. `roundTrip` returns `driver.Err
 ## Tests that an implementation needs
 
 - Live, on a broker with `SSL=ON` and a certificate made for the test: connect, the existing live suite, wrong name, unknown CA, expired certificate, `tls=true` against a plain broker, and a plain DSN against a TLS broker.
-- Offline, with a fake server: nothing but the 10 bytes is sent before the handshake is complete; a canceled context stops a handshake that hangs; no socket stays open after a failure; a reconnect never uses plain TCP.
+- Offline: a DSN with an unknown `tls*` option is refused. With a fake server: nothing but the 10 bytes is sent before the handshake is complete; a canceled context stops a handshake that hangs; no socket stays open after a failure; a reconnect never uses plain TCP.
 - Every existing plain test, unchanged.
 
 ## Open questions for review
@@ -83,6 +85,7 @@ One retry rule has to be reviewed with the code. `roundTrip` returns `driver.Err
 1. Is `tls=true` with full verification only acceptable, given that the shipped certificate always fails?
 2. Is a `*tls.Config` option through `Connector` wanted in the first version?
 3. Who can check a broker that redirects to another port?
+4. Should the driver reject `tls*` options now, before TLS is implemented? A DSN that has such an option today would stop working.
 
 ## How to repeat the measurement
 
