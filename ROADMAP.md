@@ -64,7 +64,7 @@ This track can proceed independently of tracks 2 and 3 once compatibility has be
 | Define CUBRID value and result mapping for Go | [#70](https://github.com/cubrid-lab/cubrid-go/issues/70) |
 | Return time-zone temporal types as values, not raw wire bytes | [#108](https://github.com/cubrid-lab/cubrid-go/issues/108) |
 | `LastInsertId` without an extra round trip or a stale id | [#111](https://github.com/cubrid-lab/cubrid-go/issues/111) |
-| Opt-in broker TLS, only after broker feasibility is verified | [#143](https://github.com/cubrid-lab/cubrid-go/issues/143) |
+| Opt-in broker TLS: [options, guarantees and evidence](docs/TLS_TRANSPORT.md) | [#143](https://github.com/cubrid-lab/cubrid-go/issues/143) |
 
 ### 6. Design record
 

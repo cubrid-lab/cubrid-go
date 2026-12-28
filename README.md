@@ -149,7 +149,7 @@ func main() {
 ## DSN Format
 
 ```
-cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&readTimeout=0]
+cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&readTimeout=0&tls=false]
 ```
 
 | Parameter    | Default     | Description                         |
@@ -162,6 +162,9 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&rea
 | `autocommit` | `true`      | Enable/disable auto-commit          |
 | `timeout`    | `30s`       | Timeout for connecting, the session check and the reconnect handshake ([Go duration](https://pkg.go.dev/time#ParseDuration)); `0` disables it |
 | `readTimeout` | `0` (no bound) | Wait limit for `FETCH`, `Commit` and `Rollback` replies, which take no context; set it above your slowest commit or rollback |
+| `tls`        | `false`     | `true` requires TLS with a verified certificate; never falls back to a plain connection ([details](docs/TLS_TRANSPORT.md)) |
+| `tlsCA`      | system roots | PEM file with the CA certificates to trust |
+| `tlsServerName` | the host | Name to verify in the certificate, when it differs from the host |
 
 **Examples**:
 
@@ -177,6 +180,9 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&rea
 
 // Custom timeout
 "cubrid://dba:@localhost:33000/demodb?timeout=60s"
+
+// TLS to a broker with SSL=ON, with a private CA
+"cubrid://admin:secret@db.example.com:33000/production?tls=true&tlsCA=/etc/ssl/cubrid-ca.pem"
 ```
 
 ## Connection Pooling
@@ -389,6 +395,7 @@ All subsequent requests use the `PREPARE_AND_EXECUTE` (function code 41) combine
 | [API Reference](docs/API_REFERENCE.md) | Complete `database/sql` driver API, DSN format, type mapping, error types, protocol details |
 | [GORM Guide](docs/GORM.md) | GORM dialector setup, models, migrations, CRUD, transactions, querying, schema inspection |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Connection, query, transaction, GORM, type, and performance issues with solutions |
+| [TLS](docs/TLS_TRANSPORT.md) | Encrypted connections: options, server setup, guarantees and errors |
 | [Concurrency](docs/CONCURRENCY.md) | What is safe to share between goroutines, how requests on one connection are serialized, and how reconnects interact with them |
 
 ## FAQ

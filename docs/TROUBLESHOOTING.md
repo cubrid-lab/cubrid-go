@@ -86,6 +86,7 @@ Common issues and solutions when using cubrid-go.
 - CUBRID broker has reached its maximum connection limit
 - The database name doesn't exist on the server
 - Broker is in maintenance mode
+- `[-1103]`: the DSN and the broker do not agree on TLS. The rest of the error says which side to change; see [TLS](TLS_TRANSPORT.md#errors)
 
 **Solutions**:
 

@@ -97,7 +97,7 @@ the reply. Every path that can send a request or reconnect holds it:
 | `protoVer` | `connect` | `conn.mu` |
 | `reqCtx`, `reqDeadline` (running request) | start and end of `QueryContext`, `ExecContext`, `PrepareContext`, `stmt.ExecContext`, `stmt.QueryContext`, `BeginTx`, `Ping`; `connector.Connect` for the dial and handshake | `conn.mu`, or before `connector.Connect` returns the connection |
 | `canceled` (sticky cancellation of the running request) | cancel watcher; cleared when the watcher stops | atomic |
-| host, port, credentials, `timeout`, `readTimeout` | `connector.Connect` | not changed after `Connect` |
+| host, port, credentials, `timeout`, `readTimeout`, TLS settings | `connector.Connect` | not changed after `Connect` |
 | `stmt.closed`, `stmt.queryHandle`, `stmt.openRows` (rows that may still fetch with the statement's handle); `stmt.generation`, `stmt.stmtType`, `stmt.bindCount`, `stmt.columns` | `stmt.Close`, `stmt.Query`, `stmt.Exec` (which prepare the statement again when the server no longer has a valid plan for it), and `rows.Next`/`rows.Close` when they stop using the handle | `conn.mu` |
 | statement SQL (`query`) | `conn.Prepare` | not changed after `Prepare` |
 | `rows` buffer, offsets, `closed`, `queryHandle`, `stmt` | `rows.Next`, `rows.Close` | the caller (`database/sql` connection lock) |

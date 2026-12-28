@@ -369,6 +369,7 @@ func TestConnectorIntegration(t *testing.T) {
 	cfg := NewConfig()
 	cfg.Host, cfg.Port, cfg.Database = want.host, want.port, want.database
 	cfg.User, cfg.Password = want.user, want.password
+	cfg.TLS, cfg.TLSCA, cfg.TLSServerName = want.tls, want.tlsCA, want.tlsServerName
 	cn, err := NewConnector(cfg)
 	if err != nil {
 		t.Fatal(err)

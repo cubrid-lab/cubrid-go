@@ -2,7 +2,7 @@
 //
 // DSN format:
 //
-//	cubrid://user:password@host:port/database[?autocommit=true]
+//	cubrid://user:password@host:port/database[?autocommit=true&tls=true]
 //
 // Example:
 //
@@ -17,6 +17,7 @@ package cubrid
 
 import (
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"database/sql/driver"
 	"errors"
@@ -56,6 +57,12 @@ type config struct {
 	// context (FETCH, Commit, Rollback). 0, the default, means no bound.
 	readTimeout time.Duration
 	autoCommit  bool
+	// tls, tlsCA and tlsServerName are the DSN parameters of the same names;
+	// tlsConfig is what setupTLS made of them, nil without TLS.
+	tls           bool
+	tlsCA         string
+	tlsServerName string
+	tlsConfig     *tls.Config
 }
 
 // defaultConfig returns the values of the DSN parts that a DSN leaves out.
@@ -69,7 +76,7 @@ func defaultConfig() *config {
 }
 
 // parseDSN parses a CUBRID DSN URL:
-// cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&readTimeout=0]
+// cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&readTimeout=0&tls=false]
 func parseDSN(dsn string) (*config, error) {
 	u, err := url.Parse(dsn)
 	if err != nil {
@@ -157,8 +164,15 @@ func parseDSN(dsn string) (*config, error) {
 		cfg.readTimeout = d
 	}
 
+	if err := cfg.parseTLSOptions(u.RawQuery); err != nil {
+		return nil, err
+	}
+
 	if cfg.database == "" {
 		return nil, fmt.Errorf("cubrid: database name is required in DSN")
+	}
+	if err := cfg.setupTLS(); err != nil {
+		return nil, err
 	}
 
 	return cfg, nil

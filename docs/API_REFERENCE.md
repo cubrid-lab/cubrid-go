@@ -54,7 +54,7 @@ The registered driver name is `"cubrid"`.
 ## DSN Format
 
 ```
-cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&readTimeout=0]
+cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&readTimeout=0&tls=false]
 ```
 
 ### Parameters
@@ -69,6 +69,9 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&rea
 | `autocommit` | `bool`     | `true`      | Enable auto-commit mode                                |
 | `timeout`    | `duration` | `30s`       | Connection timeout ([Go duration](https://pkg.go.dev/time#ParseDuration) format). Also bounds the session check before a request, the handshake when the connection reconnects and the isolation-level restore after a transaction; `0` disables the bound |
 | `readTimeout` | `duration` | `0` (no bound) | How long to wait for the reply to a request that takes no context: each request for more rows (`FETCH`), `Commit` and `Rollback`. Like the read timeout of other Go database drivers it is off by default; set it above your slowest commit or rollback, because a reply that does not arrive in time retires the connection and leaves the outcome unknown |
+| `tls` | `bool` | `false` | `true` requires TLS 1.2 or newer to a broker with `SSL=ON`. The certificate chain and the host name are verified, and the driver never falls back to a plain connection. See [TLS](TLS_TRANSPORT.md) |
+| `tlsCA` | `string` | the system's roots | Path of a PEM file with the CA certificates to trust instead. Needs `tls=true`; read once, when the DSN is parsed |
+| `tlsServerName` | `string` | `host` | Name or IP address that the certificate must be valid for. Needs `tls=true` |
 
 ### DSN Examples
 
@@ -88,8 +91,11 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&rea
 // Custom timeout
 "cubrid://dba@localhost:33000/demodb?timeout=10s"
 
-// All options combined
+// Several options combined
 "cubrid://admin:pass@db.example.com:33000/mydb?autocommit=false&timeout=60s"
+
+// TLS, with a private CA
+"cubrid://admin:pass@db.example.com:33000/mydb?tls=true&tlsCA=/etc/ssl/cubrid-ca.pem"
 ```
 
 ### DSN Parsing Errors
@@ -105,9 +111,15 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&rea
 | Invalid `timeout` value | `cubrid: invalid timeout: not a duration such as 30s` |
 | Invalid `readTimeout` value | `cubrid: invalid readTimeout: not a duration such as 30s` |
 | Negative `timeout` or `readTimeout` | `cubrid: invalid timeout: must not be negative` (or `readTimeout`); use `0` for no bound |
+| Invalid `tls` value | `cubrid: invalid tls: invalid syntax (use true or false)` |
+| Empty or repeated `tls`, `tlsCA` or `tlsServerName` | `cubrid: invalid tls: empty value` or `given more than once` |
+| Any other option that starts with `tls`, in any case (`TLS`, `tlsca`) | `cubrid: unknown tls option in the DSN: ...` |
+| `tlsCA` or `tlsServerName` without `tls=true` | `cubrid: tlsCA and tlsServerName need tls=true` |
+| `tlsCA` file cannot be read or has no certificate | `cubrid: invalid tlsCA: cannot read the file: ...` or `the file has no PEM certificate` |
+| Options that cannot be parsed and contain `tls` | `cubrid: invalid DSN: malformed options; ...` |
 | Missing database name | `cubrid: database name is required in DSN` |
 
-These errors do not include the password. Only the wrong-scheme error quotes
+Other unknown options are ignored. These errors do not include the password. Only the wrong-scheme error quotes
 part of the DSN: the scheme, lowercased. When `cubrid://` is missing, that is
 the text before the first `:`, usually the user name (`dba:secret@...` gives
 `got "dba"`), never the password.
@@ -127,7 +139,8 @@ Error chains: the invalid URL error does not wrap the `*url.Error` from
 `errors.As` with a `*url.Error` target returns false. The port and
 `autocommit` errors wrap `strconv.ErrRange` and `strconv.ErrSyntax` but no
 longer a `*strconv.NumError`, which quotes the value. The `timeout` and `readTimeout` errors
-wrap no error.
+wrap no error. The error for an unreadable `tlsCA` file wraps the cause without the
+path, for example `fs.ErrNotExist`.
 
 ---
 
@@ -139,7 +152,7 @@ cubrid-go implements the standard `database/sql/driver` interfaces:
 |:----------|:---------------|:------------|
 | `driver.Driver`, `driver.DriverContext` | `Driver` | Parses the DSN, creates a connector |
 | `driver.Connector` | returned by `NewConnector` and `Driver.OpenConnector` | Creates connections from one configuration |
-| `driver.Conn` | `conn` | TCP connection to CAS broker |
+| `driver.Conn` | `conn` | TCP connection to CAS broker, with TLS if `tls=true` |
 | `driver.Stmt` | `stmt` | Server-side prepared statement |
 | `driver.Rows` | `rows` | Lazy result set with server-side cursor |
 | `driver.Tx` | `tx` | Transaction (COMMIT / ROLLBACK) |
@@ -196,6 +209,7 @@ defer db.Close()
 | `User`, `Password` | user information | |
 | `AutoCommit` | `autocommit` | |
 | `Timeout`, `ReadTimeout` | `timeout`, `readTimeout` | not negative; `0` means no bound |
+| `TLS`, `TLSCA`, `TLSServerName` | `tls`, `tlsCA`, `tlsServerName` | the last two need `TLS`; the `TLSCA` file is read here and must have a certificate |
 
 Start from `NewConfig()`. A `cubrid.Config{...}` literal has Go's zero values where a field is left out: autocommit off and no timeout. Printing a `Config` or a connector, logging it with `log/slog` and encoding a `Config` as JSON leave the password out (decoding JSON does not set it either). Two cases still show it: a `Config` in an unexported field of your own struct printed with `%v` or `%+v`, and other encoders such as gob and XML. `NewConnector` keeps a copy, so changing the `Config` afterwards does not change the pool.
 

@@ -2,6 +2,7 @@ package cubrid
 
 import (
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"database/sql/driver"
 	"encoding/binary"
@@ -18,7 +19,7 @@ import (
 
 const defaultFetchSize = 100
 
-// conn is a single TCP connection to the CUBRID CAS broker.
+// conn is a single TCP connection, plain or with TLS, to the CUBRID CAS broker.
 // It implements driver.Conn, driver.Pinger, driver.Validator,
 // driver.ConnBeginTx, driver.ConnPrepareContext, driver.QueryerContext and
 // driver.ExecerContext.
@@ -34,9 +35,12 @@ type conn struct {
 	// readTimeout bounds the reply to FETCH, Commit and Rollback, which take
 	// no context; 0 means no bound. See the DSN parameter readTimeout.
 	readTimeout time.Duration
-	casInfo     [SizeCASInfo]byte
-	protoVer    int
-	autoCommit  bool
+	// tlsConfig is not nil when the connection must use TLS. connect then
+	// sends the password only over a verified TLS connection.
+	tlsConfig  *tls.Config
+	casInfo    [SizeCASInfo]byte
+	protoVer   int
+	autoCommit bool
 	// defaultAutoCommit is the autocommit mode configured by the DSN. It is
 	// restored when a transaction ends.
 	defaultAutoCommit bool
@@ -138,7 +142,13 @@ func (c *conn) connect() error {
 	}
 
 	// Step 1: send ClientInfoExchange (10 bytes, no framing header).
-	if _, err = brokerConn.Write(WriteClientInfoExchange()); err != nil {
+	// It also asks for the plain or the TLS mode; the broker refuses the one
+	// it is not set to.
+	hello := WriteClientInfoExchange()
+	if c.tlsConfig != nil {
+		hello = writeClientInfoExchangeTLS()
+	}
+	if _, err = brokerConn.Write(hello); err != nil {
 		_ = brokerConn.Close()
 		return err
 	}
@@ -152,14 +162,14 @@ func (c *conn) connect() error {
 	newPort := int(int32(binary.BigEndian.Uint32(portBuf))) // #nosec G115 -- the broker reply is a signed INT (two's complement); negative values are broker error codes handled below
 	if newPort < 0 {
 		_ = brokerConn.Close()
-		return &OperationalError{CubridError{Code: newPort,
-			Message: "broker rejected connection"}}
+		return c.brokerRejection(newPort)
 	}
 
 	// Step 3: if port > 0, connect to the new CAS port; if 0, reuse the broker socket.
+	casAddr := brokerAddr
 	if newPort > 0 {
 		_ = brokerConn.Close()
-		casAddr := net.JoinHostPort(c.host, strconv.Itoa(newPort))
+		casAddr = net.JoinHostPort(c.host, strconv.Itoa(newPort))
 		var casConn net.Conn
 		casConn, err = dialer.DialContext(ctx, "tcp", casAddr)
 		c.setSocket(casConn)
@@ -172,6 +182,15 @@ func (c *conn) connect() error {
 
 	if c.timeout > 0 {
 		_ = c.setSocketDeadline(time.Now().Add(c.timeout))
+	}
+
+	// Everything so far was plain text without any secret. With TLS, the socket
+	// that carries the CAS session is encrypted from here on, whether it is the
+	// broker's or a new one; there is no way on without a verified handshake.
+	if c.tlsConfig != nil {
+		if err = c.startTLS(ctx, casAddr); err != nil {
+			return err
+		}
 	}
 
 	// Step 4: send OpenDatabase (628 bytes, no framing header).
@@ -336,7 +355,7 @@ func (c *conn) sendAndRecvHandle(gen uint64, data []byte) ([]byte, error) {
 func (c *conn) retireTransport() {
 	c.closed = true
 	if c.socket != nil {
-		_ = c.socket.Close()
+		closeNow(c.socket)
 	}
 }
 
@@ -344,6 +363,8 @@ func (c *conn) retireTransport() {
 //
 // database/sql is permitted to transparently retry driver.ErrBadConn. That
 // sentinel is safe only when the Write accepted zero bytes of the request.
+// With TLS, zero means that not even the first record was sent whole, and the
+// server discards a partial record because it cannot authenticate it.
 // After any request bytes were accepted, the CAS might have executed the SQL,
 // even if the reply was lost; returning ErrBadConn could duplicate a write.
 func (c *conn) roundTrip(data []byte) ([]byte, error) {
@@ -403,14 +424,14 @@ func (c *conn) checkReconnect() error {
 		// The request was canceled or timed out during the probe. Do not
 		// reconnect or send it; a probe reply may still be in flight, so
 		// this socket can no longer be used.
-		_ = c.socket.Close()
+		closeNow(c.socket)
 		c.closed = true
 		return err
 	}
 	if alive {
 		return nil
 	}
-	_ = c.socket.Close()
+	closeNow(c.socket)
 	c.setSocket(nil)
 	if err := c.connect(); err != nil {
 		// A handshake that failed part way can leave a reply in flight on

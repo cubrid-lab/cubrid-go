@@ -116,6 +116,19 @@ tables named `go_test_<purpose>_<random hex>` with a plain `CREATE TABLE` and dr
 `t.Cleanup`; it never drops or reuses a pre-existing table (such as a fixed `go_test_basic`), and a
 failing cleanup `DROP` fails the test.
 
+### TLS Tests
+
+`tls_test.go` tests TLS offline with certificates that it makes. CI has no CUBRID broker with
+`SSL=ON`, so `TestLiveTLS` is skipped unless you name one, with a certificate that the DSN trusts:
+
+```bash
+export CUBRID_GO_TEST_TLS_DSN='cubrid://dba:@localhost:33330/testdb?tls=true&tlsCA=/path/ca.pem'
+go test -v -count=1 -run TestLiveTLS .
+```
+
+To run all live tests over TLS, set `CUBRID_GO_TEST_DSN` to the same URL. See
+[TLS](docs/TLS_TRANSPORT.md) for the server's settings.
+
 ### Replayed Sessions
 
 `replay_test.go` replays a session that was recorded from a real CUBRID 11.4 server
