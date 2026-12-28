@@ -263,7 +263,11 @@ says that the statements ran, and the connection is discarded.
   there, the work becomes a part of it.
 
 This is about a query without arguments. In a prepared statement, or with
-arguments, CUBRID runs only the first statement of the text.
+arguments, CUBRID runs only the first statement of the text. There is one
+exception: if you run a prepared query without arguments again while its earlier
+rows are not yet read to the end or closed, the driver sends the whole text for
+the new rows. Its later statements then run too, and are committed as described
+above.
 
 ### db.Exec
 
