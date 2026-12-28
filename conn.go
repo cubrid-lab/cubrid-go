@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -122,7 +123,7 @@ func (c *conn) connect() error {
 		ctx = context.Background()
 	}
 	dialer := net.Dialer{Timeout: c.timeout}
-	brokerAddr := fmt.Sprintf("%s:%d", c.host, c.port)
+	brokerAddr := net.JoinHostPort(c.host, strconv.Itoa(c.port))
 	brokerConn, err := dialer.DialContext(ctx, "tcp", brokerAddr)
 	if err != nil {
 		return &OperationalError{CubridError{Code: -1,
@@ -158,7 +159,7 @@ func (c *conn) connect() error {
 	// Step 3: if port > 0, connect to the new CAS port; if 0, reuse the broker socket.
 	if newPort > 0 {
 		_ = brokerConn.Close()
-		casAddr := fmt.Sprintf("%s:%d", c.host, newPort)
+		casAddr := net.JoinHostPort(c.host, strconv.Itoa(newPort))
 		var casConn net.Conn
 		casConn, err = dialer.DialContext(ctx, "tcp", casAddr)
 		c.setSocket(casConn)

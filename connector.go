@@ -22,7 +22,7 @@ var (
 // fields of a zero Config are taken as they are: no autocommit and no timeout,
 // and NewConnector rejects its empty host, port 0 and empty database name.
 type Config struct {
-	Host     string // broker host name or IP address
+	Host     string // broker host name or IP address, without brackets for IPv6
 	Port     int    // broker port, 1 to 65535
 	Database string // required
 	User     string

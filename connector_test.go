@@ -160,9 +160,10 @@ func TestConnectOutlivesItsContext(t *testing.T) {
 	}
 }
 
-// silentBroker accepts one connection, answers the client's 10-byte handshake
-// with reply (nothing if it is empty) and then stays silent. closed reports
-// that the client closed the socket.
+// silentBroker accepts one connection and reads the client's 10-byte handshake.
+// With a reply it answers and also reads the OpenDatabase request. Then it stays
+// silent. accepted reports that the client now waits for an answer, closed that
+// the client closed the socket.
 func silentBroker(t *testing.T, reply []byte) (port int, accepted, closed <-chan struct{}) {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -177,11 +178,14 @@ func silentBroker(t *testing.T, reply []byte) (port int, accepted, closed <-chan
 			return
 		}
 		defer func() { _ = nc.Close() }()
+		if _, err := io.ReadFull(nc, make([]byte, 10)); err != nil {
+			return
+		}
 		if len(reply) > 0 {
-			if _, err := io.ReadFull(nc, make([]byte, 10)); err != nil {
+			_, _ = nc.Write(reply)
+			if _, err := io.ReadFull(nc, make([]byte, len(WriteOpenDatabase("", "", "")))); err != nil {
 				return
 			}
-			_, _ = nc.Write(reply)
 		}
 		acc <- struct{}{}
 		_, _ = io.Copy(io.Discard, nc)
@@ -221,7 +225,13 @@ func TestConnectStopsWithItsContext(t *testing.T) {
 				defer cancel()
 				got := make(chan error, 1)
 				go func() { got <- db.PingContext(ctx) }()
-				<-accepted
+				select {
+				case <-accepted:
+				case err := <-got:
+					t.Fatalf("PingContext = %v before the server had the request", err)
+				case <-time.After(10 * time.Second):
+					t.Fatal("the server never got the request")
+				}
 				if how == "cancel" {
 					cancel()
 				}
@@ -240,6 +250,53 @@ func TestConnectStopsWithItsContext(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestConnectToIPv6Host: the broker and the CAS port are both dialed on an IPv6
+// address, given in a Config or in brackets in a DSN.
+func TestConnectToIPv6Host(t *testing.T) {
+	for _, how := range []string{"Config", "DSN"} {
+		t.Run(how, func(t *testing.T) {
+			l, err := net.Listen("tcp", "[::1]:0")
+			if err != nil {
+				t.Skipf("no IPv6 loopback: %v", err)
+			}
+			defer func() { _ = l.Close() }()
+			port := l.Addr().(*net.TCPAddr).Port
+			accepted := make(chan struct{}, 2)
+			go func() {
+				// The broker names its own port as the CAS port, so the
+				// driver dials it a second time.
+				for _, reply := range [][]byte{{0, 0, byte(port >> 8), byte(port)}, nil} {
+					nc, err := l.Accept()
+					if err != nil {
+						return
+					}
+					accepted <- struct{}{}
+					if reply != nil {
+						_, _ = io.ReadFull(nc, make([]byte, 10))
+						_, _ = nc.Write(reply)
+					}
+					_ = nc.Close()
+				}
+			}()
+
+			cfg := NewConfig()
+			cfg.Host, cfg.Port, cfg.Database, cfg.Timeout = "::1", port, "testdb", 5*time.Second
+			cn, err := NewConnector(cfg)
+			if how == "DSN" {
+				cn, err = (&Driver{}).OpenConnector(fmt.Sprintf("cubrid://[::1]:%d/testdb?timeout=5s", port))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The second connection is closed at once, so Connect fails.
+			_, err = cn.Connect(context.Background())
+			if len(accepted) != 2 {
+				t.Errorf("the server got %d connections, want 2; Connect = %v", len(accepted), err)
+			}
+		})
 	}
 }
 
