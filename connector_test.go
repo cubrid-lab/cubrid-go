@@ -356,3 +356,25 @@ func TestConnectorIntegration(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// Neither a Config nor a connector, from a Config or from a DSN, prints its password.
+func TestPrintingHidesThePassword(t *testing.T) {
+	cfg := NewConfig()
+	cfg.Database, cfg.User, cfg.Password = "testdb", "app", "s3cret"
+	fromConfig, err := NewConnector(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromDSN, err := (&Driver{}).OpenConnector("cubrid://app:s3cret@localhost/testdb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, v := range map[string]any{"Config": cfg, "NewConnector": fromConfig, "OpenConnector": fromDSN} {
+		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q"} {
+			got := fmt.Sprintf(verb, v)
+			if strings.Contains(got, "s3cret") || !strings.Contains(got, "testdb") {
+				t.Errorf("%s with %s = %s", name, verb, got)
+			}
+		}
+	}
+}

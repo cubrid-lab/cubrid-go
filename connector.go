@@ -102,6 +102,17 @@ type connector struct {
 	cfg config
 }
 
+// String describes the target without the password, as Config.String does.
+func (cn *connector) String() string {
+	return "cubrid.connector{" + Config{
+		Host: cn.cfg.host, Port: cn.cfg.port, Database: cn.cfg.database, User: cn.cfg.user,
+		AutoCommit: cn.cfg.autoCommit, Timeout: cn.cfg.timeout, ReadTimeout: cn.cfg.readTimeout,
+	}.String() + "}"
+}
+
+// GoString is String, for the %#v verb.
+func (cn *connector) GoString() string { return cn.String() }
+
 // Driver implements driver.Connector.
 func (*connector) Driver() driver.Driver { return &Driver{} }
 

@@ -168,7 +168,7 @@ if err := db.Ping(); err != nil {
 
 > **Note**: `sql.Open` does NOT immediately connect. The first actual TCP connection happens on the first query or `Ping()`. It does parse the DSN, once for the whole pool, so an invalid DSN is an error of `sql.Open` itself.
 
-The context of the call that needs a new connection (`PingContext`, `QueryContext`, `Conn` and so on) also bounds the dial and the handshake of that connection, together with the DSN `timeout`. If the context ends first, the call returns the context's error and the socket is closed.
+The context of the call that needs a new connection (`PingContext`, `QueryContext`, `Conn` and so on) also bounds the dial and the handshake of that connection, together with the DSN `timeout`. If the context ends first, the call returns the context's error and the socket is closed. The exception is a call that waits because `SetMaxOpenConns` is reached: `database/sql` may open the next connection in the background with a context of its own. The waiting call still returns when its context ends, but that dial and handshake are then bounded by `timeout` alone, so keep `timeout` above `0`.
 
 ### sql.OpenDB with a Config
 
@@ -197,7 +197,7 @@ defer db.Close()
 | `AutoCommit` | `autocommit` | |
 | `Timeout`, `ReadTimeout` | `timeout`, `readTimeout` | not negative; `0` means no bound |
 
-Start from `NewConfig()`. A `cubrid.Config{...}` literal has Go's zero values where a field is left out: autocommit off and no timeout. Printing a `Config` hides the password. `NewConnector` keeps a copy, so changing the `Config` afterwards does not change the pool.
+Start from `NewConfig()`. A `cubrid.Config{...}` literal has Go's zero values where a field is left out: autocommit off and no timeout. Printing a `Config` or a connector hides the password. `NewConnector` keeps a copy, so changing the `Config` afterwards does not change the pool.
 
 ### db.Query / db.QueryRow
 
