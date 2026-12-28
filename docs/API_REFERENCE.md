@@ -525,6 +525,27 @@ arguments instead; see [Parameter Binding](#parameter-binding)):
 | `[]byte` | `X'cafe'` | Hex-encoded binary |
 | `time.Time` | `DATETIME'2024-01-15 09:30:00.123'` | Millisecond precision |
 
+### CALL and EVALUATE
+
+`Query("CALL f(?)", x)` and `Query("EVALUATE expr")` return one row with one
+column, the value. `Exec` runs the statement and drops the value. With
+autocommit on, both return only after the work of the call is committed.
+`OUT` parameters are not supported. A JSON value, as in
+`EVALUATE JSON_OBJECT('a', 1)`, comes back as damaged bytes without an error,
+because the server sends it without a type; read it with `SELECT` instead.
+
+When a direct `Query` or `Exec` text holds more statements after the `CALL` or
+`EVALUATE`, for example `EVALUATE 1; INSERT ...`, and autocommit is on, CUBRID
+can commit all of them before it replies. `Exec` then succeeds. `Query` succeeds
+too, but the value is lost: `rows.Next` returns false and `rows.Err()` (or the
+`Scan` of `QueryRow`) returns an error that says that every statement ran. Do
+not run the text again on that error. To read the value, send the statements
+one by one.
+
+A `ROLLBACK` in the text, also one to a savepoint, loses the value in the same
+way, in an explicit transaction too. With autocommit on, the work that it did
+not undo is committed.
+
 ### CUBRID → Go Types
 
 When reading result rows, the driver returns these Go types:
