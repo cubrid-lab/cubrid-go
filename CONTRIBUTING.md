@@ -267,6 +267,37 @@ test commands remain unchanged.
 
 ---
 
+## Temporary scripts and one-off tooling
+
+Run a one-off repair, investigation or migration from a scratch directory
+instead of committing it. Commit it only when it has to be repeated, reviewed
+or tested. Tests, diagnostic tools, compatibility code and release tooling in
+active use are not temporary, however rarely they run.
+
+A temporary file states these facts at its top or in the document that explains
+it:
+
+- **Purpose and scope:** what it does, and the Go and CUBRID versions and the
+  callers it affects. If it touches the module path or exported behavior, say
+  how programs that import the driver or use it through `database/sql` stay
+  unaffected.
+- **Owner and issue:** who decides about it, and the issue in this repository.
+- **Removal event:** the release, date or condition after which it is reviewed.
+- **What stays:** the evidence to keep when it goes, such as a regression test,
+  a recorded session or a corrected release note.
+
+When the event happens, the owner records *remove* or *keep until …* in that
+issue. If it is closed, open a new one. Before removing the file, check its
+callers, tests, CI, documentation and the published releases that refer to it.
+Do not add a scheduled job or a required check for a one-time task.
+
+**Example:** `scripts/reconcile_historical_release_bodies.py` was written to
+repair old GitHub Release descriptions, and is kept while the release process
+uses it. Its record is at the top of
+[HISTORICAL_RELEASE_BODY_REPAIRS.md](docs/HISTORICAL_RELEASE_BODY_REPAIRS.md).
+
+---
+
 ## Repository-local issue and agent handoff
 
 Before a change, review the current Go driver behavior, this repository's
