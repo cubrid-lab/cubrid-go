@@ -31,6 +31,8 @@ func TestParseInsert(t *testing.T) {
 		{"\n-- a comment; with INSERT\n/* more */ // and more\nINSERT /*+ RECOMPILE */ INTO dba.t(a)VALUES(1)", insertValues, "dba.t", []string{"a"}},
 		{"INSERT INTO dba . [t] (a) VALUES (1)", insertValues, "dba . [t]", []string{"a"}},
 		{`INSERT INTO "My ""T" ("sel""ect") VALUES ('a;b'';', 1);`, insertValues, `"My ""T"`, []string{`sel"ect`}},
+		{"INSERT INTO t VALUES (1);; ; -- done\n;", insertValues, "t", nil},
+		{"INSERT INTO t VALUES (1);; SELECT 1", insertBatch, "t", nil},
 		{"INSERT INTO [select] (`values`, [a b]) VALUES (1) ; -- done", insertValues, "[select]", []string{"values", "a b"}},
 		{"INSERT INTO 표 (값) VALUES ('값')", insertValues, "표", []string{"값"}},
 		{"INSERT INTO t (a) VALUES ((SELECT MAX(a) FROM u))", insertValues, "t", []string{"a"}},
@@ -175,7 +177,7 @@ const (
 
 const (
 	layoutQuery = "SELECT * FROM t WHERE 1 = 0"
-	viewQuery   = "SELECT class_name FROM db_class WHERE class_type = 'VCLASS' AND class_name = 't'"
+	viewQuery   = "SELECT class_name FROM db_class WHERE class_type = 'VCLASS' AND class_name = 't' AND owner_name = UPPER('dba')"
 	bothQuery   = "SELECT LAST_INSERT_ID(), t.* FROM db_root r LEFT JOIN (SELECT * FROM t WHERE 1 = 0) t ON 1 = 1"
 	idQuery     = "SELECT LAST_INSERT_ID()"
 )
@@ -524,6 +526,71 @@ func TestLayoutReadAgain(t *testing.T) {
 	insert(7)
 	if n := count(s.stop(c), layoutQuery); n != 2 {
 		t.Errorf("the layout was read %d times, want 2", n)
+	}
+}
+
+// The driver reads the layout again after everything that can change the meaning
+// of the table's name on its own connection, and only then.
+func TestLayoutDropped(t *testing.T) {
+	ctx := context.Background()
+	infos := func(types ...byte) (out []ResultInfo) {
+		for _, stmtType := range types {
+			out = append(out, ResultInfo{StmtType: int(stmtType)})
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name    string
+		run     func(c *conn) error
+		dropped bool
+	}{
+		{"DML", func(c *conn) error {
+			c.dropLayoutsAfter(infos(StmtSelect, StmtInsert, StmtUpdate, StmtDelete))
+			return nil
+		}, false},
+		{"DDL", func(c *conn) error { c.dropLayoutsAfter(infos(StmtSelect, StmtAlterClass)); return nil }, true},
+		{"CALL", func(c *conn) error { c.dropLayoutsAfter(infos(StmtCall)); return nil }, true},
+		{"ROLLBACK", func(c *conn) error { c.dropLayoutsAfter(infos(StmtRollbackWork)); return nil }, true},
+		{"commit", func(c *conn) error { return (&tx{conn: c}).Commit() }, false},
+		{"rollback", func(c *conn) error { return (&tx{conn: c}).Rollback() }, true},
+		{"reconnect", func(c *conn) error { _ = c.connect(); return nil }, true},
+	} {
+		c := startInsert(t, &insertServer{lastID: 7}, true)
+		if _, err := c.ExecContext(ctx, oneInsert, nil); err != nil {
+			t.Fatal(err)
+		}
+		if len(c.layouts) != 1 {
+			t.Fatalf("%d layouts kept after the INSERT, want 1", len(c.layouts))
+		}
+		if err := tc.run(c); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if dropped := len(c.layouts) == 0; dropped != tc.dropped {
+			t.Errorf("%s: layouts dropped = %v, want %v", tc.name, dropped, tc.dropped)
+		}
+	}
+
+	// A refused statement, however it is sent.
+	for path, exec := range insertPaths {
+		s := &insertServer{lastID: 7}
+		refuse := false
+		s.answer = func(request string) insertAnswer {
+			if refuse && request == "INSERT" {
+				return answerOtherError
+			}
+			return answerNormally
+		}
+		c := startInsert(t, s, true)
+		if _, err := exec(ctx, c, oneInsert); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		refuse = true
+		if _, err := exec(ctx, c, oneInsert); err == nil {
+			t.Fatalf("%s: the INSERT was not refused", path)
+		}
+		if len(c.layouts) != 0 {
+			t.Errorf("%s: the layouts are kept after an error", path)
+		}
 	}
 }
 

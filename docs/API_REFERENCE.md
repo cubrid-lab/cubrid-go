@@ -770,6 +770,7 @@ id, err := result.LastInsertId()
 | The column gets an expression, even one that is `NULL` | 0 |
 | `INSERT ... SELECT` that gives the column a value from the query, or has `ON DUPLICATE KEY UPDATE` | An error. The driver cannot tell whether a value was generated |
 | A text with several statements that starts with an `INSERT` | An error |
+| `EXECUTE st USING ...` where `st` was prepared from an `INSERT` with the SQL statement `PREPARE` | An error. The text does not show the `INSERT` (`db.Prepare` is not affected) |
 | A table of another server (`t@server`) | 0. The value is generated in a session that the driver does not see |
 | The generated value does not fit in an `int64` (a `NUMERIC` column) | An error |
 | Any other statement | 0 |
@@ -780,7 +781,7 @@ An error from `LastInsertId` does not mean that the statement failed: `Exec` has
 
 **How it works.** The driver runs the `INSERT` as you wrote it, once, and commits, repeats or undoes nothing for it. After that it reads `LAST_INSERT_ID()` together with the names of the table's columns, in one query on the same CAS session. `LAST_INSERT_ID()` belongs to the session: after an `INSERT` that generated no value it is still the id of an earlier one. So the driver compares the statement with the columns of the table and returns the id only if this `INSERT` must have generated it. A trigger on the table changes nothing: `LAST_INSERT_ID()` is then still the value of the row that you inserted.
 
-Which column is `AUTO_INCREMENT` is one more query, on the first `INSERT` into a table on each connection (two if the table has no such column). The driver keeps the answer for the connection and reads it again when the names of the columns have changed.
+Which column is `AUTO_INCREMENT` is one more query, on the first `INSERT` into a table on each connection (two if the table has no such column). The driver keeps the answer for the connection. It reads it again when the names of the columns have changed, after a rollback, after a statement that failed, and after any statement on the connection other than `SELECT`, `INSERT`, `UPDATE` and `DELETE`, such as DDL or `CALL login(...)`.
 
 - If the lookup fails, for example because the context ends during it, `Exec` still succeeds, because the `INSERT` has run, and `LastInsertId` returns the error.
 - If the connection is lost before the lookup, `LastInsertId` returns an error too. A new session does not know the id.
@@ -795,6 +796,8 @@ Which column is `AUTO_INCREMENT` is one more query, on the first `INSERT` into a
 ### Several statements in one text
 
 With autocommit on, `Exec` of a text such as `INSERT INTO t VALUES (1); SELECT 1` returns only after the work is committed. If the last statement is a `SELECT`, CUBRID keeps the transaction open for its result; the driver then sends `COMMIT`. If that fails, `Exec` returns an error that says that the statements ran, and the connection is discarded.
+
+This `COMMIT` ends other rows that are still open on the same `sql.Conn`: reading more of them than the driver has already received fails with error -1012. An `Exec` of a single statement does the same with autocommit on. Read or close the rows first, or use a transaction.
 
 ### RowsAffected
 

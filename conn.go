@@ -118,6 +118,7 @@ func (c *conn) connect() error {
 	// Invalidate the handles of the previous session before any new socket
 	// can be used, even if this handshake fails part way.
 	c.generation++
+	c.layouts = nil
 	// A reconnect runs inside a request: dial with the request's context, so
 	// canceling the request or reaching its deadline aborts the dial.
 	// connector.Connect passes the caller's context the same way.
@@ -595,8 +596,10 @@ func (c *conn) execSQL(sql string) (*PrepareAndExecuteResult, error) {
 	}
 	res, err := ParsePrepareAndExecute(resp, c.protoVer)
 	if err != nil {
+		c.layouts = nil
 		return nil, c.replyErr(err)
 	}
+	c.dropLayoutsAfter(res.ResultInfos)
 	if returnsCallValue(res.StatementType) {
 		value, err := c.finishCall(res.QueryHandle, res.Columns, res.StatementType, res.ResultInfos, res.TotalTupleCount, len(res.Rows))
 		if err != nil {

@@ -242,8 +242,10 @@ func (s *stmt) executeLocked(args []driver.Value) (*ExecuteResult, error) {
 		}
 		res, err := ParseExecute(resp, s.columns, s.stmtType, s.conn.protoVer)
 		if err != nil {
+			s.conn.layouts = nil
 			return nil, s.conn.replyErr(err)
 		}
+		s.conn.dropLayoutsAfter(res.ResultInfos)
 		if res.Columns != nil {
 			// Later fetches and executions use what the server just described.
 			s.columns, s.stmtType = res.Columns, res.StatementType
@@ -344,9 +346,11 @@ func (c *conn) prepareAndExecuteBoundLocked(query string, args []driver.Value) (
 		// below is then skipped, so a CAS that stopped answering cannot hold
 		// the connection lock waiting for the CLOSE_REQ reply.
 		err = c.replyErr(err)
+		c.layouts = nil
 		c.closeQueryHandle(h.handle, h.generation)
 		return boundHandle{}, nil, err
 	}
+	c.dropLayoutsAfter(res.ResultInfos)
 	columns, stmtType := pr.Columns, pr.StatementType
 	if res.Columns != nil {
 		columns, stmtType = res.Columns, res.StatementType

@@ -95,7 +95,10 @@ func parseInsert(sql string) insertText {
 			depth--
 		case depth > 0:
 		case tok.kind == ';':
-			if s.next().kind != tokenEnd {
+			for tok.kind == ';' {
+				tok = s.next()
+			}
+			if tok.kind != tokenEnd {
 				out.kind = insertBatch
 			}
 			return out
@@ -340,10 +343,6 @@ func (c *conn) execResultLocked(session uint64, sql string, args []driver.Value,
 	res := &result{}
 	for _, info := range infos {
 		res.rowsAffected += int64(info.ResultCount)
-		switch info.StmtType {
-		case StmtAlterClass, StmtCreateClass, StmtDropClass, StmtRenameClass:
-			c.layouts = nil
-		}
 	}
 	if stmtType == StmtInsert {
 		res.lastInsertID, res.lastInsertIDErr = c.lastInsertIDLocked(session, parseInsert(sql), args, res.rowsAffected)
@@ -417,6 +416,22 @@ func (l *tableLayout) isAuto(column string) bool {
 	return false
 }
 
+// dropLayoutsAfter drops the kept layouts if one of the statements that ran on
+// this connection may have changed what the name of a table means: DDL,
+// ROLLBACK, a CALL of login() and others. It keeps them only after statements
+// that are known not to. The callers drop the layouts after an error of the
+// server too, because it can have undone the DDL of the whole transaction, for
+// example to end a deadlock.
+func (c *conn) dropLayoutsAfter(infos []ResultInfo) {
+	for _, info := range infos {
+		switch info.StmtType {
+		case StmtSelect, StmtInsert, StmtUpdate, StmtDelete:
+		default:
+			c.layouts = nil
+		}
+	}
+}
+
 // maxTableLayouts bounds conn.layouts on a connection that inserts into ever
 // new tables.
 const maxTableLayouts = 1000
@@ -485,9 +500,16 @@ func (c *conn) readLayoutLocked(session uint64, table string) (*tableLayout, err
 	if len(layout.columns) == 0 || slices.Contains(layout.auto, true) {
 		return layout, nil
 	}
-	name := res.Columns[0].TableName // since 11.2 with the owner
-	name = strings.ReplaceAll(name[strings.LastIndexByte(name, '.')+1:], "'", "''")
-	res, err = c.lookupLocked(session, "SELECT class_name FROM db_class WHERE class_type = 'VCLASS' AND class_name = '"+name+"'")
+	// Since 11.2 the name has the owner in front, and two users can have
+	// tables or views of the same name.
+	name := strings.ReplaceAll(res.Columns[0].TableName, "'", "''")
+	query := "SELECT class_name FROM db_class WHERE class_type = 'VCLASS' AND class_name = '"
+	if dot := strings.LastIndexByte(name, '.'); dot >= 0 {
+		query += name[dot+1:] + "' AND owner_name = UPPER('" + name[:dot] + "')"
+	} else {
+		query += name + "'"
+	}
+	res, err = c.lookupLocked(session, query)
 	if isCompileError(err) || err == nil && len(res.Rows) > 0 {
 		return nil, nil
 	}

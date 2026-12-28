@@ -103,7 +103,7 @@ func TestLastInsertIdIntegration(t *testing.T) {
 				{"INSERT INTO A (v) SELECT v FROM P WHERE v = 0", nil, 0, 0, 24},
 				{"INSERT INTO A (id, v) SELECT 304, v FROM P", nil, unknown, 1, 25},
 				{"INSERT INTO P SELECT v FROM P", nil, 0, 1, 26},
-				{"INSERT INTO A (v) VALUES (1)", nil, 23, 1, 27},
+				{"INSERT INTO A (v) VALUES (1);;", nil, 23, 1, 27},
 			} {
 				query := strings.NewReplacer("[A]", "["+auto+"]", " A", " "+auto, ".A", "."+auto, " P", " "+plain).Replace(tc.query)
 				res, err := run(t, db, query, tc.args...)
@@ -456,6 +456,159 @@ func TestLastInsertIdAfterAlterIntegration(t *testing.T) {
 	}
 	alter(db, plain+" MODIFY id INT AUTO_INCREMENT(700, 1)")
 	insert(plain, 700)
+}
+
+// ROLLBACK can bring back another definition of the table, and DDL can also run
+// with Query. The names of the columns stay the same in each case.
+func TestLastInsertIdAfterRollbackAndQueryIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	const auto, plain = "id INT AUTO_INCREMENT PRIMARY KEY, v INT", "id INT, v INT"
+	for _, tc := range []struct {
+		name    string
+		columns string
+		change  func(t *testing.T, db *sql.DB, table string)
+		want    int64 // of the INSERT after the change
+	}{
+		{"rollback", auto, func(t *testing.T, db *sql.DB, table string) {
+			tx, err := db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, query := range []string{"DROP TABLE " + table, "CREATE TABLE " + table + " (" + plain + ")", "INSERT INTO " + table + " (id, v) VALUES (9, 9)"} {
+				if _, err := tx.Exec(query); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := tx.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+		}, 2},
+		{"rollback to a savepoint", auto, func(t *testing.T, db *sql.DB, table string) {
+			tx, err := db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, query := range []string{"SAVEPOINT s", "DROP TABLE " + table, "CREATE TABLE " + table + " (" + plain + ")",
+				"INSERT INTO " + table + " (id, v) VALUES (9, 9)", "ROLLBACK TO SAVEPOINT s"} {
+				if _, err := tx.Exec(query); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+		}, 2},
+		{"DDL with Query", plain, func(t *testing.T, db *sql.DB, table string) {
+			for _, query := range []string{"DELETE FROM " + table, "ALTER TABLE " + table + " MODIFY id INT AUTO_INCREMENT(700, 1)"} {
+				rows, err := db.Query(query)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := rows.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, 700},
+		{"DDL with Query, prepared", plain, func(t *testing.T, db *sql.DB, table string) {
+			for _, query := range []string{"DELETE FROM " + table, "ALTER TABLE " + table + " MODIFY id INT AUTO_INCREMENT(700, 1)"} {
+				st, err := db.Prepare(query)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rows, err := st.Query()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := errors.Join(rows.Close(), st.Close()); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, 700},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openIntegrationDB(t)
+			db.SetMaxOpenConns(1)
+			table := newOwnedTable(t, openIntegrationDB(t), "layout", tc.columns)
+			insert := func(query string) int64 {
+				t.Helper()
+				res, err := db.Exec(query)
+				if err != nil {
+					t.Fatal(err)
+				}
+				id, err := res.LastInsertId()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return id
+			}
+			insert("INSERT INTO " + table + " (v) VALUES (1)")
+			tc.change(t, db, table)
+			if id := insert("INSERT INTO " + table + " (v) VALUES (2)"); id != tc.want {
+				t.Errorf("LastInsertId = %d, want %d", id, tc.want)
+			}
+		})
+	}
+}
+
+// Since 11.2 two users can have tables of the same name. Which one an
+// unqualified name means can change on a connection, and a view of another user
+// says nothing about the table.
+func TestLastInsertIdSameNameOfTwoUsersIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	db, other := openIntegrationDB(t), openIntegrationDB(t)
+	db.SetMaxOpenConns(1)
+	auto := newOwnedTable(t, other, "auto", "id INT AUTO_INCREMENT(50, 1), v INT")
+	table := newOwnedTable(t, other, "twice", "id INT, v INT")
+	exec := func(db *sql.DB, query string) {
+		t.Helper()
+		if _, err := db.Exec(query); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+	insert := func(into string, want int64) {
+		t.Helper()
+		res, err := db.Exec("INSERT INTO " + into + " (v) VALUES (1)")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id, err := res.LastInsertId(); id != want || err != nil {
+			t.Errorf("INSERT INTO %s: LastInsertId = %d, %v; want %d", into, id, err, want)
+		}
+	}
+	insert(auto, 50)
+	insert("dba."+table, 0)
+
+	var version string
+	if err := other.QueryRow("SELECT VERSION()").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if strings.HasPrefix(version, "10.") || strings.HasPrefix(version, "11.0.") {
+		t.Logf("CUBRID %s has one table of a name", version)
+		return
+	}
+	var users []string
+	for _, purpose := range []string{"one", "two"} {
+		user := strings.ToUpper(newLiveTableName(t, purpose))
+		exec(other, "CREATE USER "+user)
+		t.Cleanup(func() { exec(other, "DROP USER "+user) })
+		users = append(users, user)
+	}
+	exec(other, "CREATE VIEW "+users[0]+"."+table+" AS SELECT 1 AS id, 1 AS v FROM db_root")
+	t.Cleanup(func() { exec(other, "DROP VIEW "+users[0]+"."+table) })
+	exec(other, "CREATE TABLE "+users[1]+"."+table+" (id INT AUTO_INCREMENT(900, 1), v INT)")
+	t.Cleanup(func() { exec(other, "DROP TABLE "+users[1]+"."+table) })
+
+	fresh := openIntegrationDB(t)
+	fresh.SetMaxOpenConns(1)
+	db = fresh
+	insert(auto, 51)
+	insert(table, 0)
+	exec(db, "CALL login('"+users[1]+"', '') ON CLASS db_user")
+	insert(table, 900)
 }
 
 // The server does not say whether a column of a view is AUTO_INCREMENT, so the
