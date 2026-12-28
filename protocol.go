@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"database/sql/driver"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -411,17 +412,21 @@ func ParseSimpleResponse(data []byte) error {
 
 // WritePrepareAndExecute returns a PREPARE_AND_EXECUTE request packet.
 func WritePrepareAndExecute(sql string, autoCommit bool, casInfo [SizeCASInfo]byte) []byte {
+	return writePrepareAndExecute(sql, execMode{autoCommit: autoCommit}, casInfo)
+}
+
+func writePrepareAndExecute(sql string, mode execMode, casInfo [SizeCASInfo]byte) []byte {
 	w := newPacketWriter()
 	w.writeByte(FuncPrepareAndExecute)
 	w.addInt(3) // arg count
 	w.writeNullTermString(sql)
 	w.addByte(PrepareNormal)
-	if autoCommit {
+	if mode.autoCommit {
 		w.addByte(1)
 	} else {
 		w.addByte(0)
 	}
-	w.addByte(ExecuteQueryAll)
+	w.addByte(ExecuteQueryAll | mode.executeFlag())
 	w.addInt(0)          // max_col_size
 	w.addInt(0)          // max_row_size
 	w.writeInt(0)        // NULL (bind params)
@@ -688,6 +693,90 @@ func ParseGetLastInsertId(data []byte) (string, error) {
 	return "", nil
 }
 
+// ─── Generated keys (FC=34) ───────────────────────────────────────────────────
+
+// writeGetGeneratedKeys returns a GET_GENERATED_KEYS request packet for the
+// last execution of queryHandle. The CAS answers only if that execution was
+// sent with ExecuteReturnGeneratedKeys and its transaction is still open.
+func writeGetGeneratedKeys(queryHandle int, casInfo [SizeCASInfo]byte) []byte {
+	w := newPacketWriter()
+	w.writeByte(FuncGetGeneratedKeys)
+	w.addInt(int32(queryHandle)) // #nosec G115 -- query handles are issued by the CAS as signed INTs (parsed with parseInt), so they fit int32
+	payload := w.toBytes()
+	return append(buildProtocolHeader(len(payload), casInfo), payload...)
+}
+
+// generatedKeys is what the driver uses of a GET_GENERATED_KEYS reply.
+type generatedKeys struct {
+	// value is the AUTO_INCREMENT value of the first row that got one, or nil
+	// if no row did. With several such columns it is the first of them.
+	value interface{}
+	// fromCAS says that the CAS inserted row by row instead of the database
+	// server. The row count of the EXECUTE reply is then wrong if the
+	// statement has more than one row. value is not set.
+	fromCAS bool
+}
+
+// errKeysUnreadable reports a reply that counts generated keys without their
+// values.
+var errKeysUnreadable = errors.New("cubrid: the server returned the generated keys without their values")
+
+// parseGeneratedKeys parses a GET_GENERATED_KEYS reply (cas_execute.c
+// ux_get_generated_keys): a result set with one row for each inserted row that
+// got a generated value, and the AUTO_INCREMENT columns of the table. A column
+// is described only by its type, scale, precision and name. Without rows there
+// are no columns either.
+//
+// The CAS reads the rows back to send their values. If it cannot read a row,
+// it leaves out the value, and if that is the first row, the description of the
+// columns too, which makes the rest of the reply undecodable. That happens for
+// a user without the SELECT privilege, and now and then while other sessions
+// change the schema. The number of rows is right even then, so such a reply is
+// errKeysUnreadable, not a malformed one.
+func parseGeneratedKeys(data []byte) (*generatedKeys, error) {
+	reader := newPacketReader(data)
+	reader.parseRawBytes(SizeCASInfo)
+	code := reader.parseInt()
+	if reader.err != nil {
+		return nil, reader.err
+	}
+	if code < 0 {
+		return nil, raiseError(reader, code, len(data)-SizeCASInfo-SizeInt)
+	}
+	keys := &generatedKeys{fromCAS: reader.parseByte() == StmtInsert}
+	total := int(reader.parseInt())
+	if !reader.checkCount(total, minRowHeaderSize, "tuple count") {
+		return nil, reader.err
+	}
+	if total == 0 || keys.fromCAS {
+		return keys, nil
+	}
+	reader.parseByte() // is_updatable
+	colCount := int(reader.parseInt())
+	if !reader.checkCount(colCount, SizeByte+SizeShort+2*SizeInt, "column count") {
+		return nil, errKeysUnreadable
+	}
+	columns := make([]ColumnMetaData, 0, colCount)
+	for i := 0; i < colCount; i++ {
+		colType, _ := parseTypeCode(reader)
+		reader.parseShort() // scale
+		reader.parseInt()   // precision
+		reader.parseNullTermString(int(reader.parseInt()))
+		if colType == TypeNull {
+			return nil, errKeysUnreadable // not a description of a column
+		}
+		columns = append(columns, ColumnMetaData{ColumnType: colType})
+	}
+	reader.parseInt() // number of rows in this reply, all of them
+	if first := parseRowData(reader, 1, columns, StmtInsert); len(first) == 1 && colCount > 0 {
+		keys.value = first[0][0]
+	}
+	if reader.err != nil || keys.value == nil {
+		return nil, errKeysUnreadable
+	}
+	return keys, nil
+}
+
 // ─── Prepare (FC=2) ──────────────────────────────────────────────────────────
 
 // WritePrepare returns a PREPARE request packet (FC=2).
@@ -762,7 +851,7 @@ func WriteExecute(
 	if err != nil {
 		return nil
 	}
-	return writeExecute(queryHandle, stmtType, binds, autoCommit, casInfo)
+	return writeExecute(queryHandle, stmtType, binds, execMode{autoCommit: autoCommit}, casInfo)
 }
 
 // writeExecute returns an EXECUTE request packet (FC=3) for queryHandle with
@@ -781,7 +870,7 @@ func writeExecute(
 	queryHandle int,
 	stmtType int,
 	binds []byte,
-	autoCommit bool,
+	mode execMode,
 	casInfo [SizeCASInfo]byte,
 ) []byte {
 	fetchFlag := byte(0)
@@ -789,13 +878,13 @@ func writeExecute(
 		fetchFlag = 1
 	}
 	autoCommitFlag := byte(0)
-	if autoCommit {
+	if mode.autoCommit {
 		autoCommitFlag = 1
 	}
 	w := newPacketWriter()
 	w.writeByte(FuncExecute)
 	w.addInt(int32(queryHandle)) // #nosec G115 -- query handles are issued by the CAS as signed INTs (parsed with parseInt), so they fit int32
-	w.addByte(ExecuteNormal)
+	w.addByte(ExecuteNormal | mode.executeFlag())
 	w.addInt(0) // max_col_size
 	w.addInt(0) // max_row_size
 	w.addNull() // parameter modes: none (no OUT parameters)

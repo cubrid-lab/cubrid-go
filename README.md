@@ -255,7 +255,7 @@ Measure under production-like load and adjust from there. If requests begin queu
 | GORM AutoMigrate | ✅ | Create tables, add columns |
 | Server-side cursor / lazy fetch | ✅ | Batches of 100 rows |
 | Result streaming (FETCH) | ✅ | Memory-efficient |
-| Last insert ID | ✅ | Via `SELECT LAST_INSERT_ID()` |
+| Last insert ID | ✅ | The first key that the `INSERT` itself generated ([details](docs/API_REFERENCE.md#lastinsertid)) |
 | Connection pool | ✅ | Go standard `database/sql` |
 | Connection health check (Ping) | ✅ | Via `GET_DB_VERSION` (`driver.Pinger`) |
 | LOB (BLOB/CLOB) | ❌ | Content is not read yet: reading a value returns an error ([#115](https://github.com/cubrid-lab/cubrid-go/issues/115)) |
@@ -365,6 +365,7 @@ flowchart TD
     R --> C5[types.go\nFormatValue Go to CUBRID type conversion]
     R --> C6[conn.go\nTCP connection + two-step broker handshake]
     R --> C7[stmt.go\ndatabase/sql Stmt PrepareAndExecute FC=41]
+    R --> C11[insert.go\nINSERT execution and LastInsertId]
     R --> C8[rows.go\ndatabase/sql Rows lazy server-side cursor FC=8]
     R --> C9[tx.go\ndatabase/sql Tx COMMIT / ROLLBACK FC=1]
     R --> C10[driver.go\nDriver registration + DSN parser]

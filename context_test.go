@@ -589,10 +589,14 @@ func TestReplyThatArrivedWinsOverLateCancel(t *testing.T) {
 	}
 }
 
-// TestLastInsertIDLookupCanceled: canceling ctx during the LAST_INSERT_ID()
-// lookup after an INSERT keeps Exec successful, because the INSERT ran;
-// RowsAffected is correct and LastInsertId returns the cancellation (#87).
+// TestLastInsertIDLookupCanceled: canceling ctx while the generated key of an
+// INSERT is read, in a transaction, keeps Exec successful, because the INSERT
+// ran; RowsAffected is correct and LastInsertId returns the cancellation (#87).
+// The same holds for the LAST_INSERT_ID() lookup of an INSERT that the server
+// has autocommitted. For the key of an autocommitted INSERT see
+// TestInsertCanceledAtEachStep.
 func TestLastInsertIDLookupCanceled(t *testing.T) {
+	const insert = "INSERT INTO t VALUES (1)"
 	for _, tc := range []struct {
 		name     string
 		affected int64
@@ -600,11 +604,11 @@ func TestLastInsertIDLookupCanceled(t *testing.T) {
 	}{
 		{name: "conn.ExecContext", affected: 1,
 			run: func(ctx context.Context, c *conn) (driver.Result, error) {
-				return c.ExecContext(ctx, "INSERT INTO t VALUES (1)", nil)
+				return c.ExecContext(ctx, insert, nil)
 			}},
 		{name: "stmt.ExecContext", affected: 1,
 			run: func(ctx context.Context, c *conn) (driver.Result, error) {
-				ds, err := c.Prepare("INSERT INTO t VALUES (1)")
+				ds, err := c.Prepare(insert)
 				if err != nil {
 					return nil, err
 				}
@@ -613,42 +617,53 @@ func TestLastInsertIDLookupCanceled(t *testing.T) {
 				return s.ExecContext(ctx, nil)
 			}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newFakeCAS(t)
-			dc, err := (&Driver{}).Open(f.dsn())
-			if err != nil {
-				t.Fatalf("Open: %v", err)
-			}
-			c := dc.(*conn)
-			defer func() { _ = c.Close() }()
+		for lookup, prepare := range map[string]func(*fakeCAS, *conn, context.CancelFunc){
+			"generated key in a transaction": func(f *fakeCAS, c *conn, cancel context.CancelFunc) {
+				c.autoCommit = false
+				cancelOnFirst(f, FuncGetGeneratedKeys, insert, cancel, true)
+			},
+			"LAST_INSERT_ID": func(f *fakeCAS, c *conn, cancel context.CancelFunc) {
+				c.rememberInsert(parseInsert(insert), false)
+				cancelOnFirst(f, FuncPrepareAndExecute, "LAST_INSERT_ID", cancel, true)
+			},
+		} {
+			t.Run(tc.name+"/"+lookup, func(t *testing.T) {
+				f := newFakeCAS(t)
+				dc, err := (&Driver{}).Open(f.dsn())
+				if err != nil {
+					t.Fatalf("Open: %v", err)
+				}
+				c := dc.(*conn)
+				defer func() { _ = c.Close() }()
 
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			cancelOnFirst(f, FuncPrepareAndExecute, "LAST_INSERT_ID", cancel, true)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				prepare(f, c, cancel)
 
-			done := make(chan struct{})
-			var res driver.Result
-			go func() {
-				defer close(done)
-				res, err = tc.run(ctx, c)
-			}()
-			select {
-			case <-done:
-			case <-time.After(time.Second):
-				t.Fatalf("%s did not return within 1s of cancellation", tc.name)
-			}
-			if err != nil {
-				t.Fatalf("%s = %v, want success: the INSERT ran", tc.name, err)
-			}
-			if n, err := res.RowsAffected(); err != nil || n != tc.affected {
-				t.Fatalf("RowsAffected = %d, %v; want %d, nil", n, err, tc.affected)
-			}
-			if id, err := res.LastInsertId(); !errors.Is(err, context.Canceled) {
-				t.Fatalf("LastInsertId = %d, %v; want context.Canceled", id, err)
-			}
-			if c.IsValid() {
-				t.Fatalf("IsValid reports the interrupted connection as valid")
-			}
-		})
+				done := make(chan struct{})
+				var res driver.Result
+				go func() {
+					defer close(done)
+					res, err = tc.run(ctx, c)
+				}()
+				select {
+				case <-done:
+				case <-time.After(time.Second):
+					t.Fatalf("%s did not return within 1s of cancellation", tc.name)
+				}
+				if err != nil {
+					t.Fatalf("%s = %v, want success: the INSERT ran", tc.name, err)
+				}
+				if n, err := res.RowsAffected(); err != nil || n != tc.affected {
+					t.Fatalf("RowsAffected = %d, %v; want %d, nil", n, err, tc.affected)
+				}
+				if id, err := res.LastInsertId(); !errors.Is(err, context.Canceled) {
+					t.Fatalf("LastInsertId = %d, %v; want context.Canceled", id, err)
+				}
+				if c.IsValid() {
+					t.Fatalf("IsValid reports the interrupted connection as valid")
+				}
+			})
+		}
 	}
 }

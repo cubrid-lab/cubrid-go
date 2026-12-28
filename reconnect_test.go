@@ -81,8 +81,8 @@ func lastInsertIDResponsePacket(id int64) []byte {
 	return append(buildProtocolHeader(len(body), casInfo), body...)
 }
 
-// TestExecInsertKeepsSessionForLastInsertID verifies that an autocommitted
-// INSERT (reply status OUT_TRAN) does not make the driver open a new CAS
+// TestExecInsertKeepsSessionForLastInsertID verifies, for a table that cannot
+// return generated keys, that an autocommitted INSERT (reply status OUT_TRAN) does not make the driver open a new CAS
 // session before reading LAST_INSERT_ID(): it probes with CHECK_CAS on the
 // same socket and reads the generated id there (issue #26).
 func TestExecInsertKeepsSessionForLastInsertID(t *testing.T) {
@@ -92,6 +92,7 @@ func TestExecInsertKeepsSessionForLastInsertID(t *testing.T) {
 
 	c := &conn{socket: client, autoCommit: true, protoVer: ProtoVersion}
 	c.casInfo[0] = 1
+	c.rememberInsert(parseInsert("INSERT INTO t (v) VALUES (1)"), false)
 
 	replies := [][]byte{
 		outOfTran(prepareAndExecuteResponsePacket(StmtInsert, 1, 1, 0)), // INSERT

@@ -210,6 +210,9 @@ func (f *fakeCAS) serve(session int, nc net.Conn) {
 				reply = outTranPacket(selectExecuteBody(f.rowsTotal))
 			} else {
 				reply = outTranPacket(oneRowAffectedBody(StmtUpdate))
+				if strings.HasPrefix(query, "INSERT") && !executeAutoCommits(body) {
+					reply[SizeDataLength] = 1 // IN_TRAN
+				}
 			}
 		case FuncPrepareAndExecute:
 			n := int(binary.BigEndian.Uint32(body[8:12])) // after addInt(arg count)
@@ -217,12 +220,16 @@ func (f *fakeCAS) serve(session int, nc net.Conn) {
 			handles = append(handles, query)
 			f.record(fmt.Sprintf("%s PREPARE_AND_EXECUTE %s", name, query))
 			// After the SQL: addByte(prepare flag), then addByte(autocommit).
+			autoCommit := body[12+n+2*(SizeInt+SizeByte)-1] == 1
 			f.mu.Lock()
-			f.autoCommits = append(f.autoCommits, body[12+n+2*(SizeInt+SizeByte)-1] == 1)
+			f.autoCommits = append(f.autoCommits, autoCommit)
 			f.mu.Unlock()
 			if strings.HasPrefix(query, "INSERT") {
 				reply = outTranPacket(append(noColumnPrepareBody(base+int32(len(handles)), StmtInsert),
 					oneRowAffectedBody(StmtInsert)...))
+				if !autoCommit {
+					reply[SizeDataLength] = 1 // IN_TRAN
+				}
 				if f.dropAfterInsert {
 					_, _ = nc.Write(reply)
 					return
@@ -245,6 +252,9 @@ func (f *fakeCAS) serve(session int, nc net.Conn) {
 				handles[i-1] = fmt.Sprintf("released handle %d", h)
 			}
 			reply = simpleResponsePacket(0)
+		case FuncGetGeneratedKeys:
+			f.record(fmt.Sprintf("%s GET_GENERATED_KEYS %s", name, sqlOf(body)))
+			reply = activePacket(generatedKeysBody(false, 1))
 		case FuncGetDbVersion:
 			f.record(name + " GET_DB_VERSION")
 			w := newPacketWriter()
@@ -292,6 +302,13 @@ func (f *fakeCAS) serve(session int, nc net.Conn) {
 			return
 		}
 	}
+}
+
+// executeAutoCommits returns the autocommit flag of an EXECUTE request. It
+// follows the query handle, the execute flag, two sizes, the empty parameter
+// modes and the fetch flag.
+func executeAutoCommits(body []byte) bool {
+	return body[(SizeInt+SizeInt)+(SizeInt+SizeByte)+2*(SizeInt+SizeInt)+SizeInt+(SizeInt+SizeByte)+SizeInt] == 1
 }
 
 // readRequest reads one framed request and returns its function code and the
@@ -668,6 +685,7 @@ func TestExecDropsInsertHandleWhenLastInsertIDReconnects(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	c := dc.(*conn)
+	c.rememberInsert(parseInsert("INSERT INTO t (v) VALUES (1)"), false) // read the id with LAST_INSERT_ID()
 
 	if _, err := c.ExecContext(context.Background(), "INSERT INTO t (v) VALUES (1)", nil); err != nil {
 		t.Fatalf("ExecContext: %v", err)

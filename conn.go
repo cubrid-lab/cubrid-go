@@ -62,6 +62,9 @@ type conn struct {
 	// statement opens a session at the server's default level, so
 	// checkReconnect sets it again on the new session.
 	txIsolation int32
+	// insertShapes says for the INSERTs seen so far whether the server can
+	// return their generated keys; see insertWithKeysLocked.
+	insertShapes map[string]bool
 	// sockMu lets the cancel watcher read socket while the request goroutine,
 	// which holds mu for the whole request, replaces it during a reconnect.
 	// socket is written only with both mu and sockMu held (see setSocket), or
@@ -585,7 +588,11 @@ func (c *conn) closeQueryHandle(qh int, gen uint64) {
 // execSQL runs a complete SQL string via PrepareAndExecute (FC=41).
 // Used internally for one-shot queries (e.g. SELECT LAST_INSERT_ID()).
 func (c *conn) execSQL(sql string) (*PrepareAndExecuteResult, error) {
-	req := WritePrepareAndExecute(sql, c.autoCommit, c.casInfo)
+	return c.execSQLMode(sql, c.mode())
+}
+
+func (c *conn) execSQLMode(sql string, mode execMode) (*PrepareAndExecuteResult, error) {
+	req := writePrepareAndExecute(sql, mode, c.casInfo)
 	resp, err := c.sendAndRecv(req)
 	if err != nil {
 		return nil, err
@@ -648,7 +655,7 @@ func (c *conn) finishCall(qh int, columns []ColumnMetaData, stmtType int, infos 
 	var fetched [][]interface{}
 	var missing error
 	for have+len(fetched) < total {
-		resp, err := c.roundTripAfterCall(WriteFetch(qh, have+len(fetched), defaultFetchSize, c.casInfo))
+		resp, err := c.roundTripBounded(WriteFetch(qh, have+len(fetched), defaultFetchSize, c.casInfo))
 		if err != nil {
 			return nil, c.afterCallErr("reading its value", err)
 		}
@@ -672,7 +679,7 @@ func (c *conn) finishCall(qh int, columns []ColumnMetaData, stmtType int, infos 
 		fetched = append(fetched, res.Rows...)
 	}
 	if c.autoCommit && c.casInfo[0] != casInfoStatusOutTran {
-		resp, err := c.roundTripAfterCall(WriteEndTran(TxCommit, c.casInfo))
+		resp, err := c.roundTripBounded(WriteEndTran(TxCommit, c.casInfo))
 		if err != nil {
 			return nil, c.afterCallErr("committing it", err)
 		}
@@ -688,10 +695,10 @@ func (c *conn) finishCall(qh int, columns []ColumnMetaData, stmtType int, infos 
 	return fetched, nil
 }
 
-// roundTripAfterCall is roundTrip for the requests that a CALL adds. Like
-// the FETCH of rows and like Commit, each is bounded by the DSN readTimeout
+// roundTripBounded is roundTrip for the requests that the driver adds after a
+// CALL or an INSERT has run. Like the FETCH of rows and like Commit, each is bounded by the DSN readTimeout
 // (when set) as well as by the request's deadline.
-func (c *conn) roundTripAfterCall(req []byte) ([]byte, error) {
+func (c *conn) roundTripBounded(req []byte) ([]byte, error) {
 	if c.readTimeout > 0 {
 		deadline := time.Now().Add(c.readTimeout)
 		if !c.reqDeadline.IsZero() && c.reqDeadline.Before(deadline) {
@@ -711,49 +718,54 @@ func (c *conn) closeCallHandle(qh int) {
 	if c.closed {
 		return
 	}
-	if resp, err := c.roundTripAfterCall(WriteCloseReqHandle(qh, c.casInfo)); err == nil {
+	if resp, err := c.roundTripBounded(WriteCloseReqHandle(qh, c.casInfo)); err == nil {
 		_ = c.replyErr(ParseSimpleResponse(resp))
 	}
 }
 
-// callRanError is a failure that follows an executed CALL. ctxErrOr keeps it
-// when the request's context has ended, because the caller must learn that the
-// CALL ran. It never matches driver.ErrBadConn, on which database/sql would run
-// the CALL again.
-type callRanError struct {
+// afterRunError is a failure that follows an executed CALL or INSERT. ctxErrOr
+// keeps it when the request's context has ended, because the caller must learn
+// that the statement ran. It never matches driver.ErrBadConn, on which
+// database/sql would run the statement again.
+type afterRunError struct {
 	msg   string
 	cause error
 }
 
-func (e *callRanError) Error() string { return e.msg }
-func (e *callRanError) Unwrap() error { return e.cause }
+func (e *afterRunError) Error() string { return e.msg }
+func (e *afterRunError) Unwrap() error { return e.cause }
 
 // errCallValueClosed is what reading the value of a CALL or EVALUATE returns
 // when a later statement of the same text closed its result; see finishCall.
-var errCallValueClosed = &callRanError{
+var errCallValueClosed = &afterRunError{
 	msg: "cubrid: every statement of this query ran, do not run it again; " +
 		"with autocommit on, all work that it did not roll back is committed; " +
 		"the value of the CALL or EVALUATE is not available, because a later statement closed its result",
 }
 
 func (c *conn) afterCallErr(step string, err error) error {
+	return c.afterRunErr("the CALL ran, but", step, err)
+}
+
+// afterRunErr is the error for a step that failed after a statement had run.
+// what says what became of the statement.
+func (c *conn) afterRunErr(what, step string, err error) error {
 	if ctxErr := c.requestErr(); ctxErr != nil {
-		return &callRanError{fmt.Sprintf("cubrid: the CALL ran, but %s was interrupted: %v (%v)", step, ctxErr, err), ctxErr}
+		return &afterRunError{fmt.Sprintf("cubrid: %s %s was interrupted: %v (%v)", what, step, ctxErr, err), ctxErr}
 	}
 	if errors.Is(err, driver.ErrBadConn) {
 		err = &OperationalError{CubridError{Code: -1,
-			Message: "connection lost after the CALL ran, while " + step + "; execution outcome unknown and unsafe to retry"}}
+			Message: "connection lost after the statement ran, while " + step + "; execution outcome unknown and unsafe to retry"}}
 	}
-	return &callRanError{fmt.Sprintf("cubrid: the CALL ran, but %s failed: %v", step, err), err}
+	return &afterRunError{fmt.Sprintf("cubrid: %s %s failed: %v", what, step, err), err}
 }
 
-// fetchLastInsertID retrieves the last auto-generated ID via SQL.
-// It must run on the same CAS session as the INSERT; see checkReconnect.
-// It returns an error only when the lookup request fails (for example when
-// the request's context ends during it); the INSERT has then already run,
-// so callers report the error through Result.LastInsertId, not Exec.
-func (c *conn) fetchLastInsertID() (int64, error) {
-	res, err := c.execSQL("SELECT LAST_INSERT_ID()")
+// fetchLastInsertID retrieves the last auto-generated ID of the session via
+// SQL. It must run on the same CAS session as the INSERT; see checkReconnect.
+// It returns an error only when the lookup fails (for example when the
+// request's context ends during it); the INSERT has then already run.
+func (c *conn) fetchLastInsertID(mode execMode) (int64, error) {
+	res, err := c.execSQLMode("SELECT LAST_INSERT_ID()", mode)
 	if err != nil {
 		if ctxErr := c.requestErr(); ctxErr != nil {
 			return 0, fmt.Errorf("cubrid: LAST_INSERT_ID lookup interrupted after the statement ran: %w (%v)", ctxErr, err)
@@ -768,22 +780,7 @@ func (c *conn) fetchLastInsertID() (int64, error) {
 	if len(res.Rows) == 0 || len(res.Rows[0]) == 0 {
 		return 0, nil
 	}
-	switch v := res.Rows[0][0].(type) {
-	case int64:
-		return v, nil
-	case string:
-		var n int64
-		for _, ch := range v {
-			if ch >= '0' && ch <= '9' {
-				n = n*10 + int64(ch-'0')
-			} else {
-				break
-			}
-		}
-		return n, nil
-	default:
-		return 0, nil
-	}
+	return insertID(res.Rows[0][0])
 }
 
 // ─── driver.Conn ──────────────────────────────────────────────────────────────
@@ -1124,31 +1121,13 @@ func (c *conn) ExecContext(ctx context.Context, query string, args []driver.Name
 		return c.execBoundLocked(ctx, query, values)
 	}
 
-	res, err := c.execSQL(query)
-	if err != nil {
-		return nil, ctxErrOr(ctx, err)
-	}
-	// The reply has arrived, so the request completed: return its result
-	// even if ctx ended meanwhile. Only a request whose reply was still
-	// outstanding returns ctx's error (above).
-	gen := c.generation
-
-	var affected int64
-	for _, info := range res.ResultInfos {
-		affected += int64(info.ResultCount)
-	}
-
-	var lastID int64
-	var lastIDErr error
-	if res.StatementType == StmtInsert {
-		lastID, lastIDErr = c.fetchLastInsertID()
-	}
-
-	if res.QueryHandle > 0 {
-		c.closeQueryHandle(res.QueryHandle, gen)
-	}
-
-	return &result{lastInsertID: lastID, lastInsertIDErr: lastIDErr, rowsAffected: affected}, nil
+	return c.execResultLocked(ctx, parseInsert(query), func(mode execMode) (executed, error) {
+		res, err := c.execSQLMode(query, mode)
+		if err != nil {
+			return executed{}, err
+		}
+		return executed{res.QueryHandle, c.generation, true, res.StatementType, res.ResultInfos}, nil
+	})
 }
 
 // ServerVersion returns the CUBRID engine version string.

@@ -72,7 +72,7 @@ func TestIntegrationStmtPoolingErrorDoesNotConsumeSerial(t *testing.T) {
 					return err
 				}
 				resp, err := c.sendAndRecvHandle(st.generation,
-					writeExecute(st.queryHandle, st.stmtType, binds, c.autoCommit, c.casInfo))
+					writeExecute(st.queryHandle, st.stmtType, binds, c.mode(), c.casInfo))
 				c.mu.Unlock()
 				if err != nil {
 					return err
