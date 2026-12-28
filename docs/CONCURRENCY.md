@@ -200,7 +200,10 @@ expect:
   connection is retired. Check the data before you retry a transaction
   after such an error. Without `readTimeout` (the default), `FETCH` (without a context
   deadline) and `END_TRAN` are unbounded; set it above the slowest commit
-  or rollback you expect. Closing rows that own their handle
+  or rollback you expect. The `COMMIT` that the driver sends itself after a
+  query with several statements (see
+  [Several statements in one query](API_REFERENCE.md#several-statements-in-one-query))
+  has the same bound. Closing rows that own their handle
   (`CLOSE_REQ`) is not bounded yet.
 - A statement closed while rows from it are open keeps its server handle,
   one of the CAS's limited query entries, until those rows are closed or

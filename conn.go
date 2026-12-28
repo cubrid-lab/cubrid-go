@@ -57,6 +57,10 @@ type conn struct {
 	// openRows counts the rows returned by this connection and not yet
 	// closed. It is atomic because rows.Close does not always take mu.
 	openRows atomic.Int32
+	// textUncommitted says that a query with several statements has run with
+	// autocommit on, and that the CAS has not committed it yet; see
+	// commitTextIfReadLocked.
+	textUncommitted bool
 	// txIsolation is the CUBRID isolation level the open transaction asked
 	// for in BeginTx, or 0. A reconnect before the transaction's first
 	// statement opens a session at the server's default level, so
@@ -385,6 +389,9 @@ func (c *conn) roundTrip(data []byte) ([]byte, error) {
 	// Update CAS_INFO from the response (first 4 bytes).
 	if len(resp) >= SizeCASInfo {
 		copy(c.casInfo[:], resp[:SizeCASInfo])
+		if c.casInfo[0] == casInfoStatusOutTran {
+			c.textUncommitted = false
+		}
 	}
 	return resp, nil
 }
@@ -712,6 +719,49 @@ func (c *conn) roundTripBounded(req []byte) ([]byte, error) {
 		defer func() { _ = c.setSocketDeadline(c.reqDeadline) }()
 	}
 	return c.roundTrip(req)
+}
+
+// queryTextLocked is execSQL for a query, whose rows the caller reads later.
+//
+// With autocommit on, the CAS commits a single SELECT when its last row has been
+// sent. After a text with several statements it does not: the transaction stays
+// open, and the work of the text would be lost if the connection closed next.
+// So the driver sends the COMMIT, as soon as no row is left to fetch.
+func (c *conn) queryTextLocked(query string) (*PrepareAndExecuteResult, error) {
+	res, err := c.execSQL(query)
+	if err != nil {
+		return nil, err
+	}
+	c.textUncommitted = c.textUncommitted ||
+		c.autoCommit && len(res.ResultInfos) > 1 && c.casInfo[0] != casInfoStatusOutTran
+	if len(res.Rows) >= res.TotalTupleCount || len(res.Rows) == 0 {
+		if err := c.commitTextIfReadLocked(0); err != nil {
+			return nil, err
+		}
+	}
+	return res, nil
+}
+
+// commitTextIfReadLocked commits the work that textUncommitted stands for. A
+// COMMIT closes the results of the session, so it is not sent while the
+// connection has more than own open rows: the rows that are closed last send
+// it. In a transaction of the caller, which can only have begun after the text
+// ran, Commit or Rollback decides instead. If the COMMIT fails, the connection
+// is retired, because the session may still hold the open transaction.
+func (c *conn) commitTextIfReadLocked(own int32) error {
+	if !c.textUncommitted || !c.autoCommit || c.openRows.Load() > own {
+		return nil
+	}
+	c.textUncommitted = false
+	resp, err := c.roundTripBounded(WriteEndTran(TxCommit, c.casInfo))
+	if err == nil {
+		err = ParseSimpleResponse(resp)
+	}
+	if err != nil {
+		c.retireTransport()
+		return c.afterRunErr("the statements ran, but", "committing them", err)
+	}
+	return nil
 }
 
 // closeCallHandle releases the handle of a CALL that finishCall failed for. It
@@ -1049,7 +1099,7 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []driver.Nam
 		return c.queryBoundLocked(ctx, query, values)
 	}
 
-	res, err := c.execSQL(query)
+	res, err := c.queryTextLocked(query)
 	if err != nil {
 		return nil, ctxErrOr(ctx, err)
 	}

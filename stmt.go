@@ -505,7 +505,7 @@ func (s *stmt) queryLocked(ctx context.Context, args []driver.Value) (driver.Row
 	case s.openRows > 0 && len(args) == 0:
 		// Earlier rows still fetch with the prepared handle (see
 		// openRows): PREPARE_AND_EXECUTE gives these rows their own.
-		paeRes, err := s.conn.execSQL(s.query)
+		paeRes, err := s.conn.queryTextLocked(s.query)
 		if err != nil {
 			return nil, ctxErrOr(ctx, err)
 		}
