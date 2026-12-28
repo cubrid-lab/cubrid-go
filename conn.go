@@ -597,7 +597,7 @@ func (c *conn) execSQL(sql string) (*PrepareAndExecuteResult, error) {
 	if returnsCallValue(res.StatementType) {
 		value, err := c.finishCall(res.QueryHandle, res.Columns, res.StatementType, res.TotalTupleCount, len(res.Rows))
 		if err != nil {
-			c.closeQueryHandle(res.QueryHandle, c.generation)
+			c.closeCallHandle(res.QueryHandle)
 			return nil, err
 		}
 		res.Rows = append(res.Rows, value...)
@@ -678,7 +678,7 @@ func (c *conn) finishCall(qh int, columns []ColumnMetaData, stmtType, total, hav
 	return fetched, nil
 }
 
-// roundTripAfterCall is roundTrip for the requests that finishCall adds. Like
+// roundTripAfterCall is roundTrip for the requests that a CALL adds. Like
 // the FETCH of rows and like Commit, each is bounded by the DSN readTimeout
 // (when set) as well as by the request's deadline.
 func (c *conn) roundTripAfterCall(req []byte) ([]byte, error) {
@@ -691,6 +691,19 @@ func (c *conn) roundTripAfterCall(req []byte) ([]byte, error) {
 		defer func() { _ = c.setSocketDeadline(c.reqDeadline) }()
 	}
 	return c.roundTrip(req)
+}
+
+// closeCallHandle releases the handle of a CALL that finishCall failed for. It
+// must not hold back that error, so it is one exchange, bounded like the others.
+// It sends no CHECK_CAS first and never reconnects: if the CAS does not answer,
+// roundTrip retires the connection.
+func (c *conn) closeCallHandle(qh int) {
+	if c.closed {
+		return
+	}
+	if resp, err := c.roundTripAfterCall(WriteCloseReqHandle(qh, c.casInfo)); err == nil {
+		_ = c.replyErr(ParseSimpleResponse(resp))
+	}
 }
 
 // callRanError is a failure that follows an executed CALL. ctxErrOr keeps it

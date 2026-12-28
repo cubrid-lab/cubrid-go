@@ -18,7 +18,8 @@ import (
 // to EXECUTE announces one row without carrying it, the transaction stays open
 // until that row is fetched, and only then does the CAS commit.
 type callServer struct {
-	stmtType byte
+	stmtType  byte
+	bindCount int32
 	// staysOpen keeps the transaction open after the FETCH as well.
 	staysOpen bool
 	// drop closes the socket instead of answering this function code.
@@ -46,7 +47,7 @@ func (s *callServer) serve(nc net.Conn) {
 	prepare.writeInt(1) // handle
 	prepare.writeInt(0)
 	prepare.writeByte(s.stmtType)
-	prepare.writeInt(0) // bind count
+	prepare.writeInt(s.bindCount)
 	prepare.writeByte(0)
 	prepare.writeInt(1) // column count
 	prepare.writeByte(TypeNull)
@@ -370,6 +371,31 @@ func TestCallObeysReadTimeout(t *testing.T) {
 			}
 			if waited := time.Since(start); waited > 5*time.Second {
 				t.Errorf("Exec waited %v", waited)
+			}
+		})
+	}
+}
+
+// The handle of a CALL that failed is released before its error is returned. If
+// the CAS does not answer that, the error must still arrive.
+func TestCallErrorDoesNotWaitForItsCleanup(t *testing.T) {
+	for name, args := range map[string][]driver.NamedValue{
+		"direct": nil,
+		"bound":  {{Ordinal: 1, Value: int64(1)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := startCall(t, &callServer{emptyFetch: true, bindCount: int32(len(args)), stall: FuncCloseReqHandle}, true)
+			c.readTimeout = 50 * time.Millisecond
+			watchdog := time.AfterFunc(5*time.Second, func() { _ = c.socket.Close() })
+			_, err := c.QueryContext(context.Background(), "CALL f()", args)
+			if !watchdog.Stop() {
+				t.Error("Query waited for the reply to CLOSE_REQ")
+			}
+			if err == nil || !strings.Contains(err.Error(), "0 of 1 announced rows") {
+				t.Fatalf("Query error = %v; want the one about the missing value", err)
+			}
+			if c.IsValid() {
+				t.Error("a connection with a reply outstanding must be retired")
 			}
 		})
 	}

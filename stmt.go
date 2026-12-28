@@ -360,7 +360,7 @@ func (c *conn) prepareAndExecuteBoundLocked(query string, args []driver.Value) (
 		columns, stmtType = res.Columns, res.StatementType
 	}
 	if err := c.finishCallResult(h.handle, columns, stmtType, res); err != nil {
-		c.closeQueryHandle(h.handle, h.generation)
+		c.closeCallHandle(h.handle)
 		return boundHandle{}, nil, err
 	}
 	return h, res, nil
