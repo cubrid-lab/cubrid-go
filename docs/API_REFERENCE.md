@@ -799,6 +799,8 @@ With autocommit on, `Exec` of a text such as `INSERT INTO t VALUES (1); SELECT 1
 
 This `COMMIT` ends other rows that are still open on the same `sql.Conn`: reading more of them than the driver has already received fails with error -1012. An `Exec` of a single statement does the same with autocommit on. Read or close the rows first, or use a transaction.
 
+All of this is about `Exec` without arguments. With arguments, and in a prepared statement, CUBRID runs only the **first** statement of the text, and `Exec` returns no error for the others: `db.Exec("INSERT INTO t VALUES (?); INSERT INTO t VALUES (2)", 1)` inserts one row. Send one statement per call there. (One exception: if rows of the same prepared statement are still open, an execution without arguments runs the whole text.)
+
 ### RowsAffected
 
 Returns the number of rows affected by an INSERT, UPDATE, or DELETE statement.

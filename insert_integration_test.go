@@ -323,6 +323,14 @@ func TestAutocommittedTextIntegration(t *testing.T) {
 		}
 	}
 
+	// With arguments only the first statement runs.
+	if _, err := other.Exec("INSERT INTO "+plain+" VALUES (?); INSERT INTO "+plain+" VALUES (2)", 1); err != nil {
+		t.Fatal(err)
+	}
+	if rows++; countRows(t, other, plain) != rows {
+		t.Errorf("with arguments: %d rows, want %d", countRows(t, other, plain), rows)
+	}
+
 	// A transaction of the caller stays open.
 	tx, err := other.Begin()
 	if err != nil {
