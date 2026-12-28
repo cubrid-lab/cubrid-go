@@ -530,7 +530,9 @@ arguments instead; see [Parameter Binding](#parameter-binding)):
 `Query("CALL f(?)", x)` and `Query("EVALUATE expr")` return one row with one
 column, the value. `Exec` runs the statement and drops the value. With
 autocommit on, both return only after the work of the call is committed.
-`OUT` parameters are not supported.
+`OUT` parameters are not supported. A JSON value, as in
+`EVALUATE JSON_OBJECT('a', 1)`, comes back as damaged bytes without an error,
+because the server sends it without a type; read it with `SELECT` instead.
 
 When a direct `Query` or `Exec` text holds more statements after the `CALL` or
 `EVALUATE`, for example `EVALUATE 1; INSERT ...`, and autocommit is on, CUBRID
