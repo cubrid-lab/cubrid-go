@@ -39,7 +39,7 @@ type ResultInfo struct {
 // anything is allocated for it (see PacketReader.checkCount).
 const (
 	// type(1) scale(2) precision(4) name/real-name/table-name lengths(3*4)
-	// nullable(1) default length(4) seven flag bytes(7); the strings may be
+	// not-null flag(1) default length(4) seven flag bytes(7); the strings may be
 	// empty.
 	minColumnMetaSize = SizeByte + SizeShort + SizeInt + 3*SizeInt + SizeByte + SizeInt + 7*SizeByte
 	// stmt type(1) result count(4) OID(8) cache time(2*4).
@@ -77,7 +77,7 @@ func parseColumnMetadata(reader *PacketReader, count int) []ColumnMetaData {
 		tableNameLen := int(reader.parseInt())
 		tableName := reader.parseNullTermString(tableNameLen)
 
-		isNullable := reader.parseByte() == 1
+		isNullable := reader.parseByte() != 1 // the byte is 1 for NOT NULL
 		defaultLen := int(reader.parseInt())
 		defaultValue := reader.parseNullTermString(defaultLen)
 		isAutoIncrement := reader.parseByte() == 1

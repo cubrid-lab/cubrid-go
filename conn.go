@@ -927,6 +927,7 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []driver.Nam
 		generation:   gen,
 		queryHandle:  res.QueryHandle,
 		columns:      res.Columns,
+		query:        query,
 		stmtType:     res.StatementType,
 		totalCount:   res.TotalTupleCount,
 		fetchedCount: len(res.Rows),
