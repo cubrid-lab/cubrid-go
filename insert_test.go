@@ -96,6 +96,8 @@ func TestGeneratesKey(t *testing.T) {
 		{"INSERT INTO t (id, v) VALUES (f(NULL, 1), 1), ((SELECT NULL), 2)", one, nil, 2, no},
 		{"INSERT INTO t (id, v) VALUES ('NULL', ');('), (2, NULL)", one, nil, 2, no},
 		{"INSERT INTO t (id, v) VALUES (1, 1), /* , */ (NULL, 2)", one, nil, 2, yes},
+		{"INSERT INTO t (v, id) VALUES (1, --x\rNULL)", one, nil, 1, yes},
+		{"INSERT INTO t (v, id) VALUES (1, //x\r\nNULL)", one, nil, 1, yes},
 		{"INSERT INTO t VALUES (1, NULL)", one, nil, 1, yes},
 		{"INSERT INTO t VALUES (NULL, 1)", one, nil, 1, no},
 		{"INSERT INTO t (id, v) VALUES (?, ?)", one, []driver.Value{int64(1), nil}, 1, no},
@@ -700,6 +702,38 @@ func TestLayoutReadAgain(t *testing.T) {
 	insert(7)
 	if n := count(s.stop(c), layoutQuery); n != 2 {
 		t.Errorf("the layout was read %d times, want 2", n)
+	}
+}
+
+// Another session can grant SELECT on the table later. A view stays a view, so
+// it is not asked for again.
+func TestUnreadableTableIsAskedForAgain(t *testing.T) {
+	for _, view := range []bool{false, true} {
+		s := &insertServer{lastID: 7, columns: []ColumnMetaData{{Name: "v"}}, view: view}
+		readable := view
+		s.answer = func(request string) insertAnswer {
+			if !readable && request == layoutQuery {
+				return answerCompileError
+			}
+			return answerNormally
+		}
+		c := startInsert(t, s, true)
+		for i, want := range []int64{7, 0} {
+			if view {
+				want = 7
+			}
+			res, err := c.ExecContext(context.Background(), oneInsert, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if id, err := res.LastInsertId(); id != want || err != nil {
+				t.Errorf("view %v, INSERT %d: LastInsertId = %d, %v; want %d", view, i, id, err, want)
+			}
+			readable = true
+		}
+		if n, want := count(s.stop(c), layoutQuery), map[bool]int{false: 2, true: 1}[view]; n != want {
+			t.Errorf("view %v: the layout was read %d times, want %d", view, n, want)
+		}
 	}
 }
 

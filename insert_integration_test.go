@@ -110,7 +110,7 @@ func TestLastInsertIdIntegration(t *testing.T) {
 				{"INSERT INTO A (V, ID) VALUES (?, ?)", []any{1, 302}, 0, 1, 16},
 				{"INSERT INTO A (V, ID) VALUES (?, ?), (?, ?)", []any{1, 303, 1, null}, 13, 2, 18},
 				{"INSERT INTO [A] ([v], `id`, \"u\") VALUES (1, NULL, 14)", nil, 14, 1, 19},
-				{"INSERT /* A */ INTO DBA.A (v) VALUES ((SELECT COUNT(*) FROM P))", nil, 15, 1, 20},
+				{"INSERT /* A */ INTO OWNER.A (v) VALUES ((SELECT COUNT(*) FROM P))", nil, 15, 1, 20},
 				{"INSERT INTO A (v, u) VALUES (1, 16), (2, 17) ON DUPLICATE KEY UPDATE v = 9", nil, 16, 2, 22},
 				{"INSERT INTO A (v, u) VALUES (1, 16), (2, 17) ON DUPLICATE KEY UPDATE v = 9", nil, 0, 4, 22}, // uses up 18 and 19
 				{"INSERT INTO A (v, u) VALUES (1, 16), (2, 21) ON DUPLICATE KEY UPDATE v = 9", nil, 0, 3, 23}, // 21 was inserted
@@ -119,8 +119,9 @@ func TestLastInsertIdIntegration(t *testing.T) {
 				{"INSERT INTO A (id, v) SELECT 304, v FROM P", nil, unknown, 1, 25},
 				{"INSERT INTO P SELECT v FROM P", nil, 0, 1, 26},
 				{"INSERT INTO A (v) VALUES (1);;", nil, 23, 1, 27},
+				{"INSERT INTO A (v, id) VALUES (1, --x\rNULL)", nil, 24, 1, 28},
 			} {
-				query := strings.NewReplacer("[A]", "["+auto+"]", " A", " "+auto, ".A", "."+auto, " P", " "+plain).Replace(tc.query)
+				query := strings.NewReplacer("OWNER.A", integrationConfig(t).user+"."+auto, "[A]", "["+auto+"]", " A", " "+auto, " P", " "+plain).Replace(tc.query)
 				res, err := run(t, db, query, tc.args...)
 				if err != nil {
 					t.Fatalf("%s: %v", tc.query, err)
@@ -615,7 +616,7 @@ func TestLastInsertIdSameNameOfTwoUsersIntegration(t *testing.T) {
 		}
 	}
 	insert(auto, 50)
-	insert("dba."+table, 0)
+	insert(integrationConfig(t).user+"."+table, 0)
 
 	var version string
 	if err := other.QueryRow("SELECT VERSION()").Scan(&version); err != nil {
@@ -849,11 +850,11 @@ func TestInsertWithoutSelectPrivilegeIntegration(t *testing.T) {
 	if _, err := dba.Exec("GRANT INSERT ON " + auto + " TO " + user); err != nil {
 		t.Fatal(err)
 	}
-	table := auto
-	if err := dba.QueryRow("SELECT COUNT(*) FROM dba." + auto).Scan(new(int)); err == nil {
-		table = "dba." + auto // since 11.2 another user has to name the owner
-	}
 	cfg := integrationConfig(t)
+	table := auto
+	if err := dba.QueryRow("SELECT COUNT(*) FROM " + cfg.user + "." + auto).Scan(new(int)); err == nil {
+		table = cfg.user + "." + auto // since 11.2 another user has to name the owner
+	}
 	cfg.user, cfg.password = user, "" // CREATE USER above sets no password
 	db := sql.OpenDB(&connector{cfg: cfg})
 	defer func() { _ = db.Close() }()
@@ -884,6 +885,23 @@ func TestInsertWithoutSelectPrivilegeIntegration(t *testing.T) {
 				t.Errorf("%s: %d rows, want %d", name, n, rows)
 			}
 		}
+	}
+
+	// Once the user may read the table, the driver sees that a statement gives the id.
+	if _, err := dba.Exec("GRANT SELECT ON " + auto + " TO " + user); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { // runs before the REVOKE INSERT and the DROP USER above
+		if _, err := dba.Exec("REVOKE SELECT ON " + auto + " FROM " + user); err != nil {
+			t.Errorf("REVOKE: %v", err)
+		}
+	})
+	res, err := db.Exec("INSERT INTO " + table + " (id, v) VALUES (1000, 1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, err := res.LastInsertId(); id != 0 || err != nil {
+		t.Errorf("after GRANT SELECT: LastInsertId = %d, %v; want 0", id, err)
 	}
 }
 

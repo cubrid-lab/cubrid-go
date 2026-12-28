@@ -260,7 +260,7 @@ func (s *sqlScanner) next() sqlToken {
 		case ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f' || ch == '\v' || ch == 0:
 			s.pos++
 		case strings.HasPrefix(rest, "--") || strings.HasPrefix(rest, "//"):
-			s.skipPast(rest, "\n")
+			s.skipLine(rest)
 		case strings.HasPrefix(rest, "/*"):
 			s.pos += 2
 			s.skipPast(rest[2:], "*/")
@@ -279,6 +279,15 @@ func (s *sqlScanner) next() sqlToken {
 		}
 	}
 	return sqlToken{pos: s.pos}
+}
+
+// skipLine skips a line comment. For the server a carriage return ends it too.
+func (s *sqlScanner) skipLine(rest string) {
+	if i := strings.IndexAny(rest, "\r\n"); i >= 0 {
+		s.pos += i + 1
+	} else {
+		s.pos = len(s.sql)
+	}
 }
 
 func (s *sqlScanner) skipPast(rest, end string) {
@@ -498,6 +507,9 @@ func (c *conn) readsEscapesLocked(session uint64, sql string, prepared *stmt) (b
 type tableLayout struct {
 	columns []string
 	auto    []bool
+	// view says that the table is a view. The server does not say that a column
+	// of a view is AUTO_INCREMENT.
+	view bool
 }
 
 func (l *tableLayout) isAuto(column string) bool {
@@ -556,10 +568,14 @@ func (c *conn) tableAndLastIDLocked(session uint64, table string) (layout *table
 			if c.layouts == nil || len(c.layouts) >= maxTableLayouts {
 				c.layouts = make(map[string]*tableLayout)
 			}
-			// A copy, because the name is a part of the text, which can be large.
-			c.layouts[strings.Clone(table)] = layout
+			// A table that this user cannot read is asked for again next time,
+			// because another session can grant SELECT on it.
+			if layout != nil {
+				// A copy, because the name is a part of the text, which can be large.
+				c.layouts[strings.Clone(table)] = layout
+			}
 		}
-		if layout == nil {
+		if layout == nil || layout.view {
 			break
 		}
 		// The table is read in a subquery, because joined directly it would be
@@ -583,8 +599,7 @@ func (c *conn) tableAndLastIDLocked(session uint64, table string) (layout *table
 }
 
 // readLayoutLocked reads the layout of table. It returns nil, without an error,
-// if the server does not show the columns to this user, or if table is a view:
-// the server does not say that a column of a view is AUTO_INCREMENT.
+// if the server does not show the columns to this user.
 func (c *conn) readLayoutLocked(session uint64, table string) (*tableLayout, error) {
 	res, err := c.lookupLocked(session, "SELECT * FROM "+table+" WHERE 1 = 0")
 	if isCompileError(err) {
@@ -611,10 +626,14 @@ func (c *conn) readLayoutLocked(session uint64, table string) (*tableLayout, err
 		query += name + "'"
 	}
 	res, err = c.lookupLocked(session, query)
-	if isCompileError(err) || err == nil && len(res.Rows) > 0 {
+	if isCompileError(err) {
 		return nil, nil
 	}
-	return layout, err
+	if err != nil {
+		return nil, err
+	}
+	layout.view = len(res.Rows) > 0
+	return layout, nil
 }
 
 // lookupLocked runs a query of the driver itself on session, on which the

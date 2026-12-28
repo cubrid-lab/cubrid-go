@@ -111,7 +111,7 @@ docker compose down
 
 The live tests connect to `cubrid://dba:@localhost:33000/testdb?autocommit=true` unless the
 test-only `CUBRID_GO_TEST_DSN` variable names another Go `cubrid://` URL. CI uses the default
-DSN. The JDBC-style `CUBRID_TEST_DSN` is not read by the Go integration helper. One test makes the
+DSN. The user of the URL needs DBA privileges, because some tests create users. The JDBC-style `CUBRID_TEST_DSN` is not read by the Go integration helper. One test makes the
 server link to itself at `localhost:33000`; set `CUBRID_GO_TEST_LINK_ADDR` to another `host:port` if
 the server reaches its own broker elsewhere. Each test creates its own
 tables named `go_test_<purpose>_<random hex>` with a plain `CREATE TABLE` and drops only those in
