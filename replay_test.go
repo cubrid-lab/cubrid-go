@@ -36,10 +36,6 @@ type exchange struct{ request, reply []byte }
 
 func (e exchange) fc() byte { return e.request[SizeDataLength+SizeCASInfo] }
 
-// body is the request without its frame header. CAS_INFO is left out because a
-// session that continues after a reconnect echoes another one.
-func (e exchange) body() []byte { return e.request[SizeDataLength+SizeCASInfo:] }
-
 // recordedSession is a session file. The handshake and the OPEN_DATABASE
 // request are not in it: they carry the database, user and password.
 type recordedSession struct {
@@ -195,10 +191,49 @@ func readFrame(r io.Reader) ([]byte, error) {
 	return frame, err
 }
 
+// recordingURL returns the parsed DSN to record with. It accepts the user dba
+// only: the server names the owner of a table, which is the login user, in its
+// replies, so another account's name would end up in the committed file.
+func recordingURL(dsn string) (*url.URL, error) {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return nil, errors.New("CUBRID_GO_TEST_DSN is not a URL")
+	}
+	if !strings.EqualFold(u.User.Username(), "dba") {
+		return nil, errors.New("record the session as the user dba of a disposable server; the file would contain the name of another user")
+	}
+	return u, nil
+}
+
+func TestRecorderRefusesAnotherUser(t *testing.T) {
+	for dsn, ok := range map[string]bool{
+		defaultIntegrationDSN:                     true,
+		"cubrid://alice:s3cret@localhost/testdb":  false,
+		"cubrid://localhost/testdb":               false,
+		"cubrid://alice:s3cret@local host/testdb": false,
+	} {
+		_, err := recordingURL(dsn)
+		if (err == nil) != ok {
+			t.Errorf("recordingURL(%q) error = %v, want accepted = %t", dsn, err, ok)
+		}
+		if err != nil && (strings.Contains(err.Error(), "alice") || strings.Contains(err.Error(), "s3cret")) {
+			t.Errorf("the error shows the credentials: %v", err)
+		}
+	}
+}
+
 // recordBasicSession runs replayWorkload against the live server through a
 // forwarder that keeps the frames of its one connection.
 func recordBasicSession(t *testing.T) {
 	t.Helper()
+	dsn := os.Getenv("CUBRID_GO_TEST_DSN")
+	if dsn == "" {
+		dsn = defaultIntegrationDSN
+	}
+	u, err := recordingURL(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
 	live := openIntegrationDB(t)
 	var version string
 	if err := live.QueryRow("SELECT version()").Scan(&version); err != nil {
@@ -214,14 +249,6 @@ func recordBasicSession(t *testing.T) {
 		}
 	}()
 
-	dsn := os.Getenv("CUBRID_GO_TEST_DSN")
-	if dsn == "" {
-		dsn = defaultIntegrationDSN
-	}
-	u, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal("CUBRID_GO_TEST_DSN is not a URL")
-	}
 	server := u.Host
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -347,9 +374,13 @@ func (r *sessionReplay) serve(nc net.Conn) {
 		r.mu.Lock()
 		i := r.next
 		r.received = append(r.received, got.fc())
-		if i >= len(r.exchanges) || !bytes.Equal(got.body(), r.exchanges[i].body()) {
+		// The whole frame is compared, with its length and CAS_INFO. That holds
+		// after a reconnect too: the driver builds a request before it probes
+		// the connection, so the first one on a new session still has the
+		// CAS_INFO of the last recorded reply.
+		if i >= len(r.exchanges) || !bytes.Equal(frame, r.exchanges[i].request) {
 			if r.problem == "" {
-				r.problem = fmt.Sprintf("request %d (function code %d) differs from the recording: %x", i, got.fc(), got.body())
+				r.problem = fmt.Sprintf("request %d (function code %d) differs from the recording: %x", i, got.fc(), frame)
 			}
 			r.mu.Unlock()
 			return

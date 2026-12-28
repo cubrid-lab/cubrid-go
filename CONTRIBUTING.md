@@ -120,8 +120,8 @@ failing cleanup `DROP` fails the test.
 
 `replay_test.go` replays a session that was recorded from a real CUBRID 11.4 server
 (`testdata/sessions/basic.session`). It needs no database. The driver must send exactly the
-recorded requests and return the recorded results, also when replies arrive in pieces or the
-connection is lost before or after a request was sent.
+recorded requests, including the frame header, and return the recorded results, also when replies
+arrive in pieces or the connection is lost before or after a request was sent.
 
 The replay does not replace the live tests: it only shows what that one server answered. A change
 that alters what the driver sends makes it fail. If the change is intended, check it with the live
@@ -131,9 +131,10 @@ tests first, then record the session again on a disposable server and review the
 go test -run '^TestReplayRecordedSession$' . -update-session
 ```
 
-The recorder uses `CUBRID_GO_TEST_DSN`, creates and drops its own table, and leaves out the
-handshake and the login request, so no user name or password is written to the file. Record only
-synthetic data.
+The recorder uses `CUBRID_GO_TEST_DSN` and creates and drops its own table. It leaves out the
+handshake and the login request, so the password is not written to the file. The user name is: the
+server names the owner of the table, which is the login user, in its replies. Record as `dba` on a
+disposable server (the recorder refuses another user), and only synthetic data.
 
 ### Fuzz Tests
 
