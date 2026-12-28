@@ -170,8 +170,13 @@ func (s *stmt) execLocked(ctx context.Context, args []driver.Value) (driver.Resu
 }
 
 // ctxErrOr returns ctx's error if ctx is done, else err: a request that
-// failed while ctx was ending reports the cancellation or deadline.
+// failed while ctx was ending reports the cancellation or deadline. An error
+// that says a CALL already ran is kept; it wraps ctx's error itself.
 func ctxErrOr(ctx context.Context, err error) error {
+	var ran *callRanError
+	if errors.As(err, &ran) {
+		return err
+	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}

@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // callServer answers one session like CUBRID 11.4 does for a CALL: the reply
@@ -20,6 +21,10 @@ type callServer struct {
 	staysOpen bool
 	// drop closes the socket instead of answering this function code.
 	drop byte
+	// stall leaves this function code unanswered.
+	stall byte
+	// refuseFetch answers FETCH with an error, inside the open transaction.
+	refuseFetch bool
 	// endTranCode is the result code of END_TRAN.
 	endTranCode int32
 
@@ -81,6 +86,9 @@ func (s *callServer) serve(nc net.Conn) {
 		if fc == s.drop {
 			return
 		}
+		if fc == s.stall {
+			continue
+		}
 		var reply []byte
 		switch fc {
 		case FuncPrepare:
@@ -93,6 +101,9 @@ func (s *callServer) serve(nc net.Conn) {
 			reply = outTranPacket(fetch.toBytes())
 			if s.staysOpen {
 				reply = activePacket(fetch.toBytes())
+			}
+			if s.refuseFetch {
+				reply = activePacket(simple(-1))
 			}
 		case FuncEndTran:
 			reply = outTranPacket(simple(s.endTranCode))
@@ -201,6 +212,7 @@ func TestCallFailureAfterItRanIsReportedOnce(t *testing.T) {
 		"lost FETCH reply":  {drop: FuncFetch},
 		"lost COMMIT reply": {staysOpen: true, drop: FuncEndTran},
 		"refused COMMIT":    {staysOpen: true, endTranCode: -1},
+		"refused FETCH":     {refuseFetch: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := startCall(t, s, true)
@@ -213,6 +225,65 @@ func TestCallFailureAfterItRanIsReportedOnce(t *testing.T) {
 			}
 			if n := strings.Count(string(s.sent(c)), string([]byte{FuncPrepareAndExecute})); n != 1 {
 				t.Errorf("CALL sent %d times", n)
+			}
+		})
+	}
+}
+
+// The error of a CALL whose context ends during the added request says that the
+// CALL ran and still matches the context's error, on every execution path.
+func TestCallInterruptedAfterItRan(t *testing.T) {
+	arg := []driver.NamedValue{}
+	paths := map[string]func(*conn, context.Context) error{
+		"direct": func(c *conn, ctx context.Context) error {
+			_, err := c.ExecContext(ctx, "CALL p()", arg)
+			return err
+		},
+		"direct query": func(c *conn, ctx context.Context) error {
+			_, err := c.QueryContext(ctx, "CALL p()", arg)
+			return err
+		},
+		"prepared": func(c *conn, ctx context.Context) error {
+			st, err := c.Prepare("CALL p()")
+			if err != nil {
+				return err
+			}
+			_, err = st.(*stmt).ExecContext(ctx, arg)
+			return err
+		},
+	}
+	for name, run := range paths {
+		t.Run(name, func(t *testing.T) {
+			c := startCall(t, &callServer{stall: FuncFetch}, true)
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			err := run(c, ctx)
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "CALL ran") {
+				t.Fatalf("error = %v; want one that says the CALL ran and wraps the context's error", err)
+			}
+			if c.IsValid() {
+				t.Error("a connection with a reply outstanding must be retired")
+			}
+		})
+	}
+}
+
+// Without a context deadline the DSN readTimeout bounds the added requests.
+func TestCallObeysReadTimeout(t *testing.T) {
+	for name, s := range map[string]*callServer{
+		"FETCH":  {stall: FuncFetch},
+		"COMMIT": {staysOpen: true, stall: FuncEndTran},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := startCall(t, s, true)
+			c.readTimeout = 50 * time.Millisecond
+			start := time.Now()
+			_, err := c.ExecContext(context.Background(), "CALL p()", nil)
+			if err == nil || errors.Is(err, driver.ErrBadConn) || !strings.Contains(err.Error(), "CALL ran") {
+				t.Fatalf("Exec error = %v; want an error that says the CALL ran", err)
+			}
+			if waited := time.Since(start); waited > 5*time.Second {
+				t.Errorf("Exec waited %v", waited)
 			}
 		})
 	}

@@ -616,13 +616,19 @@ func returnsCallValue(stmtType int) bool {
 func (c *conn) finishCall(qh int, columns []ColumnMetaData, stmtType, total, have int) ([][]interface{}, error) {
 	var fetched [][]interface{}
 	for have+len(fetched) < total {
-		resp, err := c.roundTrip(WriteFetch(qh, have+len(fetched), defaultFetchSize, c.casInfo))
+		resp, err := c.roundTripAfterCall(WriteFetch(qh, have+len(fetched), defaultFetchSize, c.casInfo))
 		if err != nil {
-			return nil, afterCallErr("reading its value", err)
+			return nil, c.afterCallErr("reading its value", err)
 		}
 		res, err := ParseFetch(resp, columns, stmtType)
 		if err != nil {
-			return nil, afterCallErr("reading its value", c.replyErr(err))
+			err = c.replyErr(err)
+			if c.autoCommit && c.casInfo[0] != casInfoStatusOutTran {
+				// The work of the CALL is uncommitted. The next request on this
+				// session would run in the same transaction.
+				c.retireTransport()
+			}
+			return nil, c.afterCallErr("reading its value", err)
 		}
 		if len(res.Rows) == 0 {
 			break
@@ -630,27 +636,55 @@ func (c *conn) finishCall(qh int, columns []ColumnMetaData, stmtType, total, hav
 		fetched = append(fetched, res.Rows...)
 	}
 	if c.autoCommit && c.casInfo[0] != casInfoStatusOutTran {
-		resp, err := c.roundTrip(WriteEndTran(TxCommit, c.casInfo))
+		resp, err := c.roundTripAfterCall(WriteEndTran(TxCommit, c.casInfo))
 		if err != nil {
-			return nil, afterCallErr("committing it", err)
+			return nil, c.afterCallErr("committing it", err)
 		}
 		if err := ParseSimpleResponse(resp); err != nil {
 			// The session may still hold the open transaction.
 			c.retireTransport()
-			return nil, afterCallErr("committing it", err)
+			return nil, c.afterCallErr("committing it", err)
 		}
 	}
 	return fetched, nil
 }
 
-// afterCallErr reports a failure that follows an executed CALL. It hides
-// driver.ErrBadConn, on which database/sql would run the CALL again.
-func afterCallErr(step string, err error) error {
+// roundTripAfterCall is roundTrip for the requests that finishCall adds. Like
+// the FETCH of rows and like Commit, each is bounded by the DSN readTimeout
+// (when set) as well as by the request's deadline.
+func (c *conn) roundTripAfterCall(req []byte) ([]byte, error) {
+	if c.readTimeout > 0 {
+		deadline := time.Now().Add(c.readTimeout)
+		if !c.reqDeadline.IsZero() && c.reqDeadline.Before(deadline) {
+			deadline = c.reqDeadline
+		}
+		_ = c.setSocketDeadline(deadline)
+		defer func() { _ = c.setSocketDeadline(c.reqDeadline) }()
+	}
+	return c.roundTrip(req)
+}
+
+// callRanError is a failure that follows an executed CALL. ctxErrOr keeps it
+// when the request's context has ended, because the caller must learn that the
+// CALL ran. It never matches driver.ErrBadConn, on which database/sql would run
+// the CALL again.
+type callRanError struct {
+	msg   string
+	cause error
+}
+
+func (e *callRanError) Error() string { return e.msg }
+func (e *callRanError) Unwrap() error { return e.cause }
+
+func (c *conn) afterCallErr(step string, err error) error {
+	if ctxErr := c.requestErr(); ctxErr != nil {
+		return &callRanError{fmt.Sprintf("cubrid: the CALL ran, but %s was interrupted: %v (%v)", step, ctxErr, err), ctxErr}
+	}
 	if errors.Is(err, driver.ErrBadConn) {
-		return &OperationalError{CubridError{Code: -1,
+		err = &OperationalError{CubridError{Code: -1,
 			Message: "connection lost after the CALL ran, while " + step + "; execution outcome unknown and unsafe to retry"}}
 	}
-	return fmt.Errorf("cubrid: the CALL ran, but %s failed: %w", step, err)
+	return &callRanError{fmt.Sprintf("cubrid: the CALL ran, but %s failed: %v", step, err), err}
 }
 
 // fetchLastInsertID retrieves the last auto-generated ID via SQL.
@@ -978,10 +1012,7 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []driver.Nam
 
 	res, err := c.execSQL(query)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
-		return nil, err
+		return nil, ctxErrOr(ctx, err)
 	}
 	// The reply has arrived, so the request completed: return its result
 	// even if ctx ended meanwhile. Only a request whose reply was still
@@ -1034,10 +1065,7 @@ func (c *conn) ExecContext(ctx context.Context, query string, args []driver.Name
 
 	res, err := c.execSQL(query)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
-		return nil, err
+		return nil, ctxErrOr(ctx, err)
 	}
 	// The reply has arrived, so the request completed: return its result
 	// even if ctx ended meanwhile. Only a request whose reply was still
