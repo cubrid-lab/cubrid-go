@@ -3,6 +3,7 @@
 package cubrid
 
 import (
+	"bytes"
 	"database/sql/driver"
 	"encoding/binary"
 	"fmt"
@@ -150,8 +151,29 @@ func parseResultInfos(reader *PacketReader, count int) []ResultInfo {
 	return infos
 }
 
+// isZeroDate reports whether the next value, of type colType, is CUBRID's zero
+// date (0000-00-00, a value of its own, not NULL). time.Date would turn its
+// year, month and day of 0 into a real date in the year before year 0. It does
+// not consume anything.
+func isZeroDate(reader *PacketReader, colType int) bool {
+	switch colType {
+	case TypeDate, TypeDatetime, TypeTimestamp,
+		TypeTimestampTZ, TypeTimestampLTZ, TypeDatetimeTZ, TypeDatetimeLTZ:
+	default:
+		return false
+	}
+	const size = 3 * SizeShort // year, month, day
+	return reader.err == nil && reader.bytesRemaining() >= size &&
+		bytes.Equal(reader.buf[reader.offset:reader.offset+size], make([]byte, size))
+}
+
 // readValue reads and returns a single typed column value.
 func readValue(reader *PacketReader, colType int, size int) interface{} {
+	if isZeroDate(reader, colType) {
+		reader.take(size)
+		return undecodableValue("the zero date 0000-00-00 has no time.Time value; " +
+			"select CAST(column AS VARCHAR), or NULLIF(column, DATE'0000-00-00') to read it as NULL")
+	}
 	switch colType {
 	case TypeChar, TypeString, TypeNChar, TypeVarNChar, TypeEnum:
 		return reader.parseNullTermString(size)
