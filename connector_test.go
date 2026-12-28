@@ -1,11 +1,14 @@
 package cubrid
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"strings"
@@ -99,6 +102,35 @@ func TestConfigDoesNotPrintPassword(t *testing.T) {
 				t.Errorf("%s of %T = %s, want the database name in it", verb, v, got)
 			}
 		}
+	}
+}
+
+// Structured logs and JSON must not carry the password either: the JSON handler
+// of log/slog encodes the exported fields and does not call String.
+func TestConfigDoesNotEncodePassword(t *testing.T) {
+	cfg := NewConfig()
+	cfg.Database = "demodb"
+	cfg.Password = "s3cret"
+	cn, err := NewConnector(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	for _, logger := range []*slog.Logger{
+		slog.New(slog.NewJSONHandler(&log, nil)),
+		slog.New(slog.NewTextHandler(&log, nil)),
+	} {
+		logger.Info("connecting", "value", cfg, "pointer", &cfg, "connector", cn)
+	}
+	encoded, err := json.Marshal(struct{ DB Config }{cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	log.Write(encoded)
+	if out := log.String(); strings.Contains(out, "s3cret") {
+		t.Errorf("the password is in the output: %s", out)
+	} else if !strings.Contains(string(encoded), "demodb") {
+		t.Errorf("JSON = %s, want the database name in it", encoded)
 	}
 }
 

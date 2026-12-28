@@ -21,12 +21,18 @@ var (
 // Start from NewConfig, which sets the defaults of the DSN parameters. The
 // fields of a zero Config are taken as they are: no autocommit and no timeout,
 // and NewConnector rejects its empty host, port 0 and empty database name.
+//
+// Printing a Config with %v, %+v, %#v or %s, logging it with log/slog and
+// encoding it as JSON leave the password out. A Config in an unexported field
+// of another struct that is printed with %v or %+v still shows it, and so do
+// other encoders, such as gob and XML. Because of the JSON tag, decoding JSON
+// into a Config does not set the password either.
 type Config struct {
 	Host     string // broker host name or IP address, without brackets for IPv6
 	Port     int    // broker port, 1 to 65535
 	Database string // required
 	User     string
-	Password string
+	Password string `json:"-"`
 
 	// AutoCommit, Timeout and ReadTimeout are the DSN parameters autocommit,
 	// timeout and readTimeout. A duration of 0 means no bound.
@@ -49,8 +55,7 @@ func NewConfig() Config {
 	}
 }
 
-// String describes the target without the password, so that printing or logging
-// a Config does not reveal it.
+// String describes the target without the password.
 func (c Config) String() string {
 	return fmt.Sprintf("cubrid.Config{Host: %q, Port: %d, Database: %q, User: %q, Password: <hidden>, AutoCommit: %t, Timeout: %s, ReadTimeout: %s}",
 		c.Host, c.Port, c.Database, c.User, c.AutoCommit, c.Timeout, c.ReadTimeout)
