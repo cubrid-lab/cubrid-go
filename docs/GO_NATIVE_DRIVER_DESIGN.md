@@ -6,6 +6,8 @@
 
 **Current direction (2026-12):** incremental stabilization of the existing 0.x code, not a rewrite and not a new shared driver layer. There is no 1.0 target or API freeze. Work is ordered by dependency in [`ROADMAP.md`](../ROADMAP.md) ([#141](https://github.com/cubrid-lab/cubrid-go/issues/141)): verified correctness fixes and binding evidence ([#110](https://github.com/cubrid-lab/cubrid-go/issues/110), [#142](https://github.com/cubrid-lab/cubrid-go/issues/142)) come before broad API refactoring, and [#112](https://github.com/cubrid-lab/cubrid-go/issues/112) owns dependency separation. The root module now requires only the standard library; CI enforces it.
 
+**Details:** [DRIVER_CONTRACT.md](DRIVER_CONTRACT.md) states the interfaces, the recovery and retry rules, the value mapping and the verification matrix.
+
 ## Foundation: CUBRID semantics, Go interfaces
 
 `cubrid-go` is a pure-Go CAS-protocol driver exposed through Go's `database/sql` and `database/sql/driver`. Its API follows Go `database/sql` conventions rather than a foreign database API or MySQL compatibility layer. The driver itself owns physical CAS transport, while ORM generation remains outside its module's responsibility.
