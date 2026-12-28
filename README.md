@@ -388,7 +388,7 @@ All subsequent requests use the `PREPARE_AND_EXECUTE` (function code 41) combine
 | [API Reference](docs/API_REFERENCE.md) | Complete `database/sql` driver API, DSN format, type mapping, error types, protocol details |
 | [GORM Guide](docs/GORM.md) | GORM dialector setup, models, migrations, CRUD, transactions, querying, schema inspection |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Connection, query, transaction, GORM, type, and performance issues with solutions |
-| [Driver contract](docs/DRIVER_CONTRACT.md) | Proposed: interfaces and ownership, recovery and retry rules, value mapping, verification matrix |
+| [Driver contract](docs/DRIVER_CONTRACT.md) | Proposed, not approved: interfaces and ownership, recovery and retry rules, value mapping, verification matrix |
 | [Concurrency](docs/CONCURRENCY.md) | What is safe to share between goroutines, how requests on one connection are serialized, and how reconnects interact with them |
 
 ## FAQ
