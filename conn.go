@@ -583,7 +583,74 @@ func (c *conn) execSQL(sql string) (*PrepareAndExecuteResult, error) {
 	if err != nil {
 		return nil, c.replyErr(err)
 	}
+	if returnsCallValue(res.StatementType) {
+		value, err := c.finishCall(res.QueryHandle, res.Columns, res.StatementType, res.TotalTupleCount, len(res.Rows))
+		if err != nil {
+			c.closeQueryHandle(res.QueryHandle, c.generation)
+			return nil, err
+		}
+		res.Rows = append(res.Rows, value...)
+		res.TupleCount = len(res.Rows)
+	}
 	return res, nil
+}
+
+// returnsCallValue reports whether a statement of type stmtType returns the
+// value of a call: one row that the CAS announces in the EXECUTE reply and
+// sends only in reply to FETCH.
+func returnsCallValue(stmtType int) bool {
+	return stmtType == StmtCall || stmtType == StmtCallSP || stmtType == StmtEvaluate
+}
+
+// finishCall completes a CALL or EVALUATE that has just been executed as
+// query handle qh of the current session: it fetches the rows the reply
+// announced and did not carry, and returns them.
+//
+// With autocommit on, the CAS commits such a statement only when its last row
+// has been fetched, not when it runs. Without the FETCH, the work of the
+// procedure would stay uncommitted behind a successful Exec, and would be lost
+// if the connection closed next. If CAS_INFO still reports an open transaction
+// afterwards, finishCall commits it. The statement has run by then, so an
+// error from here leaves its outcome unknown and is never driver.ErrBadConn;
+// nothing is repeated. The caller holds c.mu.
+func (c *conn) finishCall(qh int, columns []ColumnMetaData, stmtType, total, have int) ([][]interface{}, error) {
+	var fetched [][]interface{}
+	for have+len(fetched) < total {
+		resp, err := c.roundTrip(WriteFetch(qh, have+len(fetched), defaultFetchSize, c.casInfo))
+		if err != nil {
+			return nil, afterCallErr("reading its value", err)
+		}
+		res, err := ParseFetch(resp, columns, stmtType)
+		if err != nil {
+			return nil, afterCallErr("reading its value", c.replyErr(err))
+		}
+		if len(res.Rows) == 0 {
+			break
+		}
+		fetched = append(fetched, res.Rows...)
+	}
+	if c.autoCommit && c.casInfo[0] != casInfoStatusOutTran {
+		resp, err := c.roundTrip(WriteEndTran(TxCommit, c.casInfo))
+		if err != nil {
+			return nil, afterCallErr("committing it", err)
+		}
+		if err := ParseSimpleResponse(resp); err != nil {
+			// The session may still hold the open transaction.
+			c.retireTransport()
+			return nil, afterCallErr("committing it", err)
+		}
+	}
+	return fetched, nil
+}
+
+// afterCallErr reports a failure that follows an executed CALL. It hides
+// driver.ErrBadConn, on which database/sql would run the CALL again.
+func afterCallErr(step string, err error) error {
+	if errors.Is(err, driver.ErrBadConn) {
+		return &OperationalError{CubridError{Code: -1,
+			Message: "connection lost after the CALL ran, while " + step + "; execution outcome unknown and unsafe to retry"}}
+	}
+	return fmt.Errorf("cubrid: the CALL ran, but %s failed: %w", step, err)
 }
 
 // fetchLastInsertID retrieves the last auto-generated ID via SQL.

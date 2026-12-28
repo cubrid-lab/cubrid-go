@@ -489,6 +489,13 @@ arguments instead; see [Parameter Binding](#parameter-binding)):
 | `[]byte` | `X'cafe'` | Hex-encoded binary |
 | `time.Time` | `DATETIME'2024-01-15 09:30:00.123'` | Millisecond precision |
 
+### CALL and EVALUATE
+
+`Query("CALL f(?)", x)` and `Query("EVALUATE expr")` return one row with one
+column, the value. `Exec` runs the statement and drops the value. With
+autocommit on, both return only after the work of the call is committed.
+`OUT` parameters are not supported.
+
 ### CUBRID → Go Types
 
 When reading result rows, the driver returns these Go types:

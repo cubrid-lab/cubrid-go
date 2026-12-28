@@ -251,6 +251,9 @@ func (s *stmt) executeLocked(args []driver.Value) (*ExecuteResult, error) {
 			// Later fetches and executions use what the server just described.
 			s.columns, s.stmtType = res.Columns, res.StatementType
 		}
+		if err := s.conn.finishCallResult(s.queryHandle, s.columns, s.stmtType, res); err != nil {
+			return nil, err
+		}
 		return res, nil
 	}
 }
@@ -347,7 +350,30 @@ func (c *conn) prepareAndExecuteBoundLocked(query string, args []driver.Value) (
 		c.closeQueryHandle(h.handle, h.generation)
 		return boundHandle{}, nil, err
 	}
+	columns, stmtType := pr.Columns, pr.StatementType
+	if res.Columns != nil {
+		columns, stmtType = res.Columns, res.StatementType
+	}
+	if err := c.finishCallResult(h.handle, columns, stmtType, res); err != nil {
+		c.closeQueryHandle(h.handle, h.generation)
+		return boundHandle{}, nil, err
+	}
 	return h, res, nil
+}
+
+// finishCallResult runs finishCall for an EXECUTE reply and adds the fetched
+// rows to it. It does nothing for other statements. The caller holds c.mu.
+func (c *conn) finishCallResult(qh int, columns []ColumnMetaData, stmtType int, res *ExecuteResult) error {
+	if !returnsCallValue(stmtType) {
+		return nil
+	}
+	value, err := c.finishCall(qh, columns, stmtType, res.TotalTupleCount, len(res.Rows))
+	if err != nil {
+		return err
+	}
+	res.Rows = append(res.Rows, value...)
+	res.TupleCount = len(res.Rows)
+	return nil
 }
 
 // queryBoundLocked runs a direct query with arguments (conn.QueryContext):
