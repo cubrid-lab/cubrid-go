@@ -171,9 +171,9 @@ func (s *stmt) execLocked(ctx context.Context, args []driver.Value) (driver.Resu
 
 // ctxErrOr returns ctx's error if ctx is done, else err: a request that
 // failed while ctx was ending reports the cancellation or deadline. An error
-// that says a CALL already ran is kept; it wraps ctx's error itself.
+// that says the statement already ran is kept; it wraps ctx's error itself.
 func ctxErrOr(ctx context.Context, err error) error {
-	var ran *callRanError
+	var ran *afterRunError
 	if errors.As(err, &ran) {
 		return err
 	}
@@ -509,7 +509,7 @@ func (s *stmt) queryLocked(ctx context.Context, args []driver.Value) (driver.Row
 	case s.openRows > 0 && len(args) == 0:
 		// Earlier rows still fetch with the prepared handle (see
 		// openRows): PREPARE_AND_EXECUTE gives these rows their own.
-		paeRes, err := s.conn.execSQL(s.query)
+		paeRes, err := s.conn.queryTextLocked(s.query)
 		if err != nil {
 			return nil, ctxErrOr(ctx, err)
 		}

@@ -57,6 +57,10 @@ type conn struct {
 	// openRows counts the rows returned by this connection and not yet
 	// closed. It is atomic because rows.Close does not always take mu.
 	openRows atomic.Int32
+	// textUncommitted says that a query with several statements has run with
+	// autocommit on, and that the CAS has not committed it yet; see
+	// commitTextIfReadLocked.
+	textUncommitted bool
 	// txIsolation is the CUBRID isolation level the open transaction asked
 	// for in BeginTx, or 0. A reconnect before the transaction's first
 	// statement opens a session at the server's default level, so
@@ -376,6 +380,9 @@ func (c *conn) roundTrip(data []byte) ([]byte, error) {
 	// Update CAS_INFO from the response (first 4 bytes).
 	if len(resp) >= SizeCASInfo {
 		copy(c.casInfo[:], resp[:SizeCASInfo])
+		if c.casInfo[0] == casInfoStatusOutTran {
+			c.textUncommitted = false
+		}
 	}
 	return resp, nil
 }
@@ -648,7 +655,7 @@ func (c *conn) finishCall(qh int, columns []ColumnMetaData, stmtType int, infos 
 	var fetched [][]interface{}
 	var missing error
 	for have+len(fetched) < total {
-		resp, err := c.roundTripAfterCall(WriteFetch(qh, have+len(fetched), defaultFetchSize, c.casInfo))
+		resp, err := c.roundTripBounded(WriteFetch(qh, have+len(fetched), defaultFetchSize, c.casInfo))
 		if err != nil {
 			return nil, c.afterCallErr("reading its value", err)
 		}
@@ -672,7 +679,7 @@ func (c *conn) finishCall(qh int, columns []ColumnMetaData, stmtType int, infos 
 		fetched = append(fetched, res.Rows...)
 	}
 	if c.autoCommit && c.casInfo[0] != casInfoStatusOutTran {
-		resp, err := c.roundTripAfterCall(WriteEndTran(TxCommit, c.casInfo))
+		resp, err := c.roundTripBounded(WriteEndTran(TxCommit, c.casInfo))
 		if err != nil {
 			return nil, c.afterCallErr("committing it", err)
 		}
@@ -688,10 +695,10 @@ func (c *conn) finishCall(qh int, columns []ColumnMetaData, stmtType int, infos 
 	return fetched, nil
 }
 
-// roundTripAfterCall is roundTrip for the requests that a CALL adds. Like
-// the FETCH of rows and like Commit, each is bounded by the DSN readTimeout
-// (when set) as well as by the request's deadline.
-func (c *conn) roundTripAfterCall(req []byte) ([]byte, error) {
+// roundTripBounded is roundTrip for the requests that the driver adds after a
+// statement has run. Like the FETCH of rows and like Commit, each is bounded by
+// the DSN readTimeout (when set) as well as by the request's deadline.
+func (c *conn) roundTripBounded(req []byte) ([]byte, error) {
 	if c.readTimeout > 0 {
 		deadline := time.Now().Add(c.readTimeout)
 		if !c.reqDeadline.IsZero() && c.reqDeadline.Before(deadline) {
@@ -703,6 +710,49 @@ func (c *conn) roundTripAfterCall(req []byte) ([]byte, error) {
 	return c.roundTrip(req)
 }
 
+// queryTextLocked is execSQL for a query, whose rows the caller reads later.
+//
+// With autocommit on, the CAS commits a single SELECT when its last row has been
+// sent. After a text with several statements it does not: the transaction stays
+// open, and the work of the text would be lost if the connection closed next.
+// So the driver sends the COMMIT, as soon as no row is left to fetch.
+func (c *conn) queryTextLocked(query string) (*PrepareAndExecuteResult, error) {
+	res, err := c.execSQL(query)
+	if err != nil {
+		return nil, err
+	}
+	c.textUncommitted = c.textUncommitted ||
+		c.autoCommit && len(res.ResultInfos) > 1 && c.casInfo[0] != casInfoStatusOutTran
+	if len(res.Rows) >= res.TotalTupleCount || len(res.Rows) == 0 {
+		if err := c.commitTextIfReadLocked(0); err != nil {
+			return nil, err
+		}
+	}
+	return res, nil
+}
+
+// commitTextIfReadLocked commits the work that textUncommitted stands for. A
+// COMMIT closes the results of the session, so it is not sent while the
+// connection has more than own open rows: the rows that are closed last send
+// it. In a transaction of the caller, which can only have begun after the text
+// ran, Commit or Rollback decides instead. If the COMMIT fails, the connection
+// is retired, because the session may still hold the open transaction.
+func (c *conn) commitTextIfReadLocked(own int32) error {
+	if !c.textUncommitted || !c.autoCommit || c.openRows.Load() > own {
+		return nil
+	}
+	c.textUncommitted = false
+	resp, err := c.roundTripBounded(WriteEndTran(TxCommit, c.casInfo))
+	if err == nil {
+		err = ParseSimpleResponse(resp)
+	}
+	if err != nil {
+		c.retireTransport()
+		return c.afterRunErr("the statements ran, but", "committing them", err)
+	}
+	return nil
+}
+
 // closeCallHandle releases the handle of a CALL that finishCall failed for. It
 // must not hold back that error, so it is one exchange, bounded like the others.
 // It sends no CHECK_CAS first and never reconnects: if the CAS does not answer,
@@ -711,40 +761,46 @@ func (c *conn) closeCallHandle(qh int) {
 	if c.closed {
 		return
 	}
-	if resp, err := c.roundTripAfterCall(WriteCloseReqHandle(qh, c.casInfo)); err == nil {
+	if resp, err := c.roundTripBounded(WriteCloseReqHandle(qh, c.casInfo)); err == nil {
 		_ = c.replyErr(ParseSimpleResponse(resp))
 	}
 }
 
-// callRanError is a failure that follows an executed CALL. ctxErrOr keeps it
-// when the request's context has ended, because the caller must learn that the
-// CALL ran. It never matches driver.ErrBadConn, on which database/sql would run
-// the CALL again.
-type callRanError struct {
+// afterRunError is a failure that follows an executed statement. ctxErrOr keeps
+// it when the request's context has ended, because the caller must learn that
+// the statement ran. It never matches driver.ErrBadConn, on which database/sql
+// would run the statement again.
+type afterRunError struct {
 	msg   string
 	cause error
 }
 
-func (e *callRanError) Error() string { return e.msg }
-func (e *callRanError) Unwrap() error { return e.cause }
+func (e *afterRunError) Error() string { return e.msg }
+func (e *afterRunError) Unwrap() error { return e.cause }
 
 // errCallValueClosed is what reading the value of a CALL or EVALUATE returns
 // when a later statement of the same text closed its result; see finishCall.
-var errCallValueClosed = &callRanError{
+var errCallValueClosed = &afterRunError{
 	msg: "cubrid: every statement of this query ran, do not run it again; " +
 		"with autocommit on, all work that it did not roll back is committed; " +
 		"the value of the CALL or EVALUATE is not available, because a later statement closed its result",
 }
 
 func (c *conn) afterCallErr(step string, err error) error {
+	return c.afterRunErr("the CALL ran, but", step, err)
+}
+
+// afterRunErr is the error for a step that failed after a statement had run.
+// ran says which.
+func (c *conn) afterRunErr(ran, step string, err error) error {
 	if ctxErr := c.requestErr(); ctxErr != nil {
-		return &callRanError{fmt.Sprintf("cubrid: the CALL ran, but %s was interrupted: %v (%v)", step, ctxErr, err), ctxErr}
+		return &afterRunError{fmt.Sprintf("cubrid: %s %s was interrupted: %v (%v)", ran, step, ctxErr, err), ctxErr}
 	}
 	if errors.Is(err, driver.ErrBadConn) {
 		err = &OperationalError{CubridError{Code: -1,
-			Message: "connection lost after the CALL ran, while " + step + "; execution outcome unknown and unsafe to retry"}}
+			Message: "connection lost after the statement ran, while " + step + "; execution outcome unknown and unsafe to retry"}}
 	}
-	return &callRanError{fmt.Sprintf("cubrid: the CALL ran, but %s failed: %v", step, err), err}
+	return &afterRunError{fmt.Sprintf("cubrid: %s %s failed: %v", ran, step, err), err}
 }
 
 // fetchLastInsertID retrieves the last auto-generated ID via SQL.
@@ -1070,7 +1126,7 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []driver.Nam
 		return c.queryBoundLocked(ctx, query, values)
 	}
 
-	res, err := c.execSQL(query)
+	res, err := c.queryTextLocked(query)
 	if err != nil {
 		return nil, ctxErrOr(ctx, err)
 	}
