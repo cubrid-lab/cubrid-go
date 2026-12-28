@@ -25,6 +25,7 @@ type callServer struct {
 	stall byte
 	// refuseFetch answers FETCH with an error, inside the open transaction.
 	refuseFetch bool
+	emptyFetch  bool // FETCH answers with no row, and the transaction stays open
 	// endTranCode is the result code of END_TRAN.
 	endTranCode int32
 
@@ -104,6 +105,9 @@ func (s *callServer) serve(nc net.Conn) {
 			}
 			if s.refuseFetch {
 				reply = activePacket(simple(-1))
+			}
+			if s.emptyFetch {
+				reply = activePacket(make([]byte, 2*SizeInt)) // code 0, no rows
 			}
 		case FuncEndTran:
 			reply = outTranPacket(simple(s.endTranCode))
@@ -227,6 +231,24 @@ func TestCallFailureAfterItRanIsReportedOnce(t *testing.T) {
 				t.Errorf("CALL sent %d times", n)
 			}
 		})
+	}
+}
+
+// An announced value that never comes must not pass for a CALL without a value.
+// The work of the CALL is committed all the same.
+func TestCallWithoutItsAnnouncedValueIsAnError(t *testing.T) {
+	s := &callServer{emptyFetch: true}
+	c := startCall(t, s, true)
+	_, err := c.QueryContext(context.Background(), "CALL f()", nil)
+	if err == nil || errors.Is(err, driver.ErrBadConn) || !strings.Contains(err.Error(), "CALL ran") {
+		t.Fatalf("Query error = %v; want an error that says the CALL ran", err)
+	}
+	if !c.IsValid() {
+		t.Error("nothing is open on the connection, so it can be reused")
+	}
+	want := []byte{FuncPrepareAndExecute, FuncFetch, FuncEndTran, FuncCloseReqHandle}
+	if got := s.sent(c); !reflect.DeepEqual(got, want) {
+		t.Errorf("requests %v, want %v", got, want)
 	}
 }
 

@@ -615,6 +615,7 @@ func returnsCallValue(stmtType int) bool {
 // nothing is repeated. The caller holds c.mu.
 func (c *conn) finishCall(qh int, columns []ColumnMetaData, stmtType, total, have int) ([][]interface{}, error) {
 	var fetched [][]interface{}
+	var missing error
 	for have+len(fetched) < total {
 		resp, err := c.roundTripAfterCall(WriteFetch(qh, have+len(fetched), defaultFetchSize, c.casInfo))
 		if err != nil {
@@ -631,6 +632,10 @@ func (c *conn) finishCall(qh int, columns []ColumnMetaData, stmtType, total, hav
 			return nil, c.afterCallErr("reading its value", err)
 		}
 		if len(res.Rows) == 0 {
+			// The CALL ran, so its work is still committed below, but an empty
+			// result would pass for a CALL without a value.
+			missing = c.afterCallErr("reading its value", &OperationalError{CubridError{Code: -1,
+				Message: fmt.Sprintf("the server sent %d of %d announced rows", have+len(fetched), total)}})
 			break
 		}
 		fetched = append(fetched, res.Rows...)
@@ -645,6 +650,9 @@ func (c *conn) finishCall(qh int, columns []ColumnMetaData, stmtType, total, hav
 			c.retireTransport()
 			return nil, c.afterCallErr("committing it", err)
 		}
+	}
+	if missing != nil {
+		return nil, missing
 	}
 	return fetched, nil
 }
