@@ -1,0 +1,119 @@
+name: Release preflight
+
+# Manual only. Runs the release checks of docs/RELEASE_POLICY.md on one exact commit. It has
+# read-only access: it does not tag, publish, comment or change a release.
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full commit SHA of the release candidate (the Release PR head)
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-preflight-${{ inputs.commit }}
+
+env:
+  CANDIDATE: ${{ inputs.commit }}
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        go-version: ["1.21", "1.22"]
+    steps:
+      - name: Require a full commit SHA
+        run: '[[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::commit must be a full 40-hex SHA"; exit 1; }'
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - name: Confirm the checked-out commit
+        run: '[ "$(git rev-parse HEAD)" = "$CANDIDATE" ]'
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ matrix.go-version }}
+      - run: go vet ./...
+      - run: go test -race -count=1 -short ./...
+      - name: GORM dialector module
+        working-directory: dialector
+        run: go vet ./... && go test -race -count=1 ./...
+
+  live:
+    name: live (CUBRID ${{ matrix.cubrid }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        cubrid: ["10.2", "11.0", "11.2", "11.4"]
+    services:
+      cubrid:
+        image: cubrid/cubrid:${{ matrix.cubrid }}
+        env:
+          CUBRID_DB: testdb
+        ports:
+          - 33000:33000
+        options: >-
+          --health-cmd "csql -u dba testdb -c 'SELECT 1'"
+          --health-interval 15s
+          --health-timeout 10s
+          --health-retries 10
+          --health-start-period 30s
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - name: Confirm the checked-out commit
+        run: '[ "$(git rev-parse HEAD)" = "$CANDIDATE" ]'
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.22"
+      - name: Wait for the broker to answer SQL
+        run: |
+          for _ in $(seq 1 30); do
+            go run ./scripts/serverversion && exit 0
+            sleep 4
+          done
+          echo "::error::the CUBRID broker never answered a driver query"
+          exit 1
+      - name: Run the live tests
+        env:
+          CUBRID_VERSION: ${{ matrix.cubrid }}
+        run: scripts/live_tests.sh "$CUBRID_VERSION" evidence.md
+      - name: Use the commit from an outside module
+        run: scripts/consumer_test.sh "$CANDIDATE"
+      - name: Record the evidence
+        if: ${{ !cancelled() }}
+        env:
+          SERVICE: ${{ job.services.cubrid.id }}
+        run: |
+          set -euo pipefail
+          touch evidence.md
+          image="$(docker inspect --format '{{.Image}}' "$SERVICE")"
+          echo "- Image: $(docker inspect --format '{{index .RepoDigests 0}}' "$image")" >> evidence.md
+          cat evidence.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: evidence-cubrid-${{ matrix.cubrid }}
+          path: evidence.md
+          if-no-files-found: error
+
+  # The one result to look at. A failed, skipped or cancelled job is not a pass.
+  gate:
+    if: ${{ always() }}
+    needs: [offline, live]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ needs.offline.result }} ${{ needs.live.result }}
+        run: |
+          echo "$CANDIDATE: $RESULTS" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$RESULTS" = "success success" ]
