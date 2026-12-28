@@ -509,6 +509,24 @@ When reading result rows, the driver returns these Go types:
 | `ENUM` | `string` | |
 | `NULL` | `nil` | |
 
+### Column Metadata
+
+`rows.ColumnTypes()` returns one `*sql.ColumnType` per column:
+
+| Method | Reports | `ok` is `false` for |
+|:-------|:--------|:--------------------|
+| `DatabaseTypeName()` | the CUBRID type name | |
+| `ScanType()` | the Go type of the table above. `interface {}` for `BLOB`, `CLOB`, collections, a column without a type (`SELECT NULL`, `SELECT ?`) and `CALL` results | |
+| `Length()` | the declared length: characters for `CHAR` and `VARCHAR`, bits for `BIT` and `BIT VARYING` | other types, and expressions whose length the server does not know |
+| `DecimalSize()` | precision and scale of `NUMERIC` | other types |
+| `Nullable()` | whether the table column was declared without `NOT NULL` | expressions, aggregates and derived columns |
+
+- `ScanType()` is the type of non-NULL values. To read a column that can be
+  `NULL`, scan into a pointer or a `sql.Null*` type.
+- `Nullable()` describes the declaration, not the query. A `NOT NULL` column on
+  the optional side of an outer join reports `false`, although its value there
+  can be `NULL`.
+
 ---
 
 ## Error Types
