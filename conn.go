@@ -612,8 +612,18 @@ func returnsCallValue(stmtType int) bool {
 // if the connection closed next. If CAS_INFO still reports an open transaction
 // afterwards, finishCall commits it. The statement has run by then, so an
 // error from here leaves its outcome unknown and is never driver.ErrBadConn;
-// nothing is repeated. The caller holds c.mu.
+// nothing is repeated.
+//
+// If the reply already reports that no transaction is open, the text held more
+// statements and a later one made the CAS commit all of them while it executed
+// the text. That closed the result of the CALL: there is nothing left to
+// commit, and a FETCH would be refused and open a new transaction. finishCall
+// then sends nothing and returns no rows; Exec succeeds, and rows.Next reports
+// the missing value. The caller holds c.mu.
 func (c *conn) finishCall(qh int, columns []ColumnMetaData, stmtType, total, have int) ([][]interface{}, error) {
+	if c.casInfo[0] == casInfoStatusOutTran {
+		return nil, nil
+	}
 	var fetched [][]interface{}
 	var missing error
 	for have+len(fetched) < total {
@@ -683,6 +693,13 @@ type callRanError struct {
 
 func (e *callRanError) Error() string { return e.msg }
 func (e *callRanError) Unwrap() error { return e.cause }
+
+// errCallValueClosed is what reading the value of a CALL or EVALUATE returns
+// when a later statement of the same text closed its result; see finishCall.
+var errCallValueClosed = &callRanError{
+	msg: "cubrid: every statement of this query ran and is committed, do not run it again; " +
+		"the value of the CALL or EVALUATE is not available, because a later statement closed its result",
+}
 
 func (c *conn) afterCallErr(step string, err error) error {
 	if ctxErr := c.requestErr(); ctxErr != nil {

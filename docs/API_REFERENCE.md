@@ -496,6 +496,14 @@ column, the value. `Exec` runs the statement and drops the value. With
 autocommit on, both return only after the work of the call is committed.
 `OUT` parameters are not supported.
 
+When a direct `Query` or `Exec` text holds more statements after the `CALL` or
+`EVALUATE`, for example `EVALUATE 1; INSERT ...`, and autocommit is on, CUBRID
+can commit all of them before it replies. `Exec` then succeeds. `Query` succeeds
+too, but the value is lost: `rows.Next` returns false and `rows.Err()` (or the
+`Scan` of `QueryRow`) returns an error that says that the work is committed. Do
+not run the text again on that error. To read the value, send the statements
+one by one.
+
 ### CUBRID → Go Types
 
 When reading result rows, the driver returns these Go types:

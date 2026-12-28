@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"io"
 	"net"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +28,10 @@ type callServer struct {
 	// refuseFetch answers FETCH with an error, inside the open transaction.
 	refuseFetch bool
 	emptyFetch  bool // FETCH answers with no row, and the transaction stays open
+	// batchCommitted answers like a text whose later statement made the CAS
+	// commit: the reply to EXECUTE reports no open transaction, and a FETCH is
+	// refused and opens a new one.
+	batchCommitted bool
 	// endTranCode is the result code of END_TRAN.
 	endTranCode int32
 
@@ -96,14 +102,20 @@ func (s *callServer) serve(nc net.Conn) {
 			reply = outTranPacket(prepare.toBytes())
 		case FuncPrepareAndExecute:
 			reply = activePacket(append(append([]byte{}, prepare.toBytes()...), execute.toBytes()...))
+			if s.batchCommitted {
+				reply = outTranPacket(append(append([]byte{}, prepare.toBytes()...), execute.toBytes()...))
+			}
 		case FuncExecute:
 			reply = activePacket(execute.toBytes())
+			if s.batchCommitted {
+				reply = outTranPacket(execute.toBytes())
+			}
 		case FuncFetch:
 			reply = outTranPacket(fetch.toBytes())
 			if s.staysOpen {
 				reply = activePacket(fetch.toBytes())
 			}
-			if s.refuseFetch {
+			if s.refuseFetch || s.batchCommitted {
 				reply = activePacket(simple(-1))
 			}
 			if s.emptyFetch {
@@ -229,6 +241,58 @@ func TestCallFailureAfterItRanIsReportedOnce(t *testing.T) {
 			}
 			if n := strings.Count(string(s.sent(c)), string([]byte{FuncPrepareAndExecute})); n != 1 {
 				t.Errorf("CALL sent %d times", n)
+			}
+		})
+	}
+}
+
+// In "EVALUATE 1; INSERT ..." the CAS commits everything while it executes the
+// text. The driver must not send a FETCH then: the CAS would refuse it, and an
+// error from Exec could make the caller run committed work a second time.
+func TestCallInCommittedBatch(t *testing.T) {
+	const batch = "CALL p(); INSERT INTO t VALUES (1)"
+	t.Run("Exec succeeds", func(t *testing.T) {
+		s := &callServer{batchCommitted: true}
+		c := startCall(t, s, true)
+		if _, err := c.ExecContext(context.Background(), batch, nil); err != nil {
+			t.Fatalf("Exec: %v; the batch is committed", err)
+		}
+		if !c.IsValid() {
+			t.Error("the connection has no open transaction and must stay usable")
+		}
+		if got, want := s.sent(c), []byte{FuncPrepareAndExecute, FuncCloseReqHandle}; !reflect.DeepEqual(got, want) {
+			t.Errorf("requests %v, want %v", got, want)
+		}
+	})
+	query := func(c *conn) (driver.Rows, error) { return c.QueryContext(context.Background(), batch, nil) }
+	prepared := func(c *conn) (driver.Rows, error) {
+		st, err := c.Prepare(batch)
+		if err != nil {
+			return nil, err
+		}
+		return st.(*stmt).Query(nil)
+	}
+	for name, run := range map[string]func(*conn) (driver.Rows, error){"Query": query, "prepared Query": prepared} {
+		t.Run(name+" reports the missing value", func(t *testing.T) {
+			s := &callServer{batchCommitted: true}
+			c := startCall(t, s, true)
+			r, err := run(c)
+			if err != nil {
+				t.Fatalf("Query: %v; the batch is committed", err)
+			}
+			err = r.Next(make([]driver.Value, 1))
+			if err == nil || errors.Is(err, io.EOF) || errors.Is(err, driver.ErrBadConn) ||
+				!strings.Contains(err.Error(), "is committed") {
+				t.Errorf("Next error = %v; want one that says the work is committed", err)
+			}
+			if err := r.Close(); err != nil {
+				t.Errorf("Close: %v", err)
+			}
+			if !c.IsValid() {
+				t.Error("the connection must stay usable")
+			}
+			if strings.Contains(string(s.sent(c)), string([]byte{FuncFetch})) {
+				t.Error("a FETCH was sent after the batch was committed")
 			}
 		})
 	}
@@ -392,5 +456,88 @@ func TestCallIntegration(t *testing.T) {
 	}
 	if exists() {
 		t.Error("a rolled back CALL was committed")
+	}
+}
+
+// TestCallBatchIntegration runs texts that start with a CALL or EVALUATE and
+// hold more statements. With autocommit on, a later write makes the server
+// commit the whole text before it replies. Exec must then succeed, because an
+// error would invite the caller to run the committed work again.
+func TestCallBatchIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	db := openIntegrationDB(t)
+	table := newOwnedTable(t, db, "callbatch", "id INT PRIMARY KEY")
+	committed := func(t *testing.T, id int) bool {
+		t.Helper()
+		var n int
+		if err := db.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE id = ?", id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n == 1
+	}
+	insert := func(id int) string { return "INSERT INTO " + table + " VALUES (" + strconv.Itoa(id) + ")" }
+	user := strings.ToUpper(newLiveTableName(t, "call"))
+
+	for i, batch := range []string{
+		"EVALUATE 1; " + insert(1),
+		"EVALUATE 1; " + insert(2) + "; SELECT 5",
+		"CALL add_user('" + user + "', '') ON CLASS db_user; " + insert(3),
+	} {
+		one := openIntegrationDB(t)
+		if _, err := one.Exec(batch); err != nil {
+			t.Errorf("Exec(%q): %v", batch, err)
+		}
+		if err := one.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if !committed(t, i+1) {
+			t.Errorf("the work of %q was not committed", batch)
+		}
+	}
+	if _, err := db.Exec("DROP USER " + user); err != nil {
+		t.Errorf("the user added by the CALL: %v", err)
+	}
+
+	// The value is gone, but the text ran once and the error says so.
+	var v int64
+	err := db.QueryRow("EVALUATE 7; " + insert(4)).Scan(&v)
+	if err == nil || !strings.Contains(err.Error(), "is committed") {
+		t.Errorf("QueryRow error = %v; want one that says the work is committed", err)
+	}
+	if !committed(t, 4) {
+		t.Error("the work of the query was not committed")
+	}
+	// The CAS keeps the result open when the text ends with a SELECT.
+	if err := db.QueryRow("EVALUATE 7; " + insert(5) + "; SELECT 5").Scan(&v); err != nil || v != 7 {
+		t.Errorf("value = %d, %v; want 7", v, err)
+	}
+	if !committed(t, 5) {
+		t.Error("the work of the query was not committed")
+	}
+
+	// A failing statement fails the text; nothing claims that it is committed.
+	_, err = db.Exec("EVALUATE 1; " + insert(6) + "; " + insert(1))
+	var integrity *IntegrityError
+	if !errors.As(err, &integrity) {
+		t.Errorf("duplicate key error = %v; want an IntegrityError", err)
+	}
+	if committed(t, 6) {
+		t.Error("the text failed, but its first INSERT is committed")
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow("EVALUATE 7; " + insert(7)).Scan(&v); err != nil || v != 7 {
+		t.Errorf("value in a transaction = %d, %v; want 7", v, err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if committed(t, 7) {
+		t.Error("the rolled back INSERT was committed")
 	}
 }
