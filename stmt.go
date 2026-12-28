@@ -372,7 +372,7 @@ func (c *conn) finishCallResult(qh int, columns []ColumnMetaData, stmtType int, 
 	if !returnsCallValue(stmtType) {
 		return nil
 	}
-	value, err := c.finishCall(qh, columns, stmtType, res.TotalTupleCount, len(res.Rows))
+	value, err := c.finishCall(qh, columns, stmtType, res.ResultInfos, res.TotalTupleCount, len(res.Rows))
 	if err != nil {
 		return err
 	}

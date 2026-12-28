@@ -536,9 +536,13 @@ When a direct `Query` or `Exec` text holds more statements after the `CALL` or
 `EVALUATE`, for example `EVALUATE 1; INSERT ...`, and autocommit is on, CUBRID
 can commit all of them before it replies. `Exec` then succeeds. `Query` succeeds
 too, but the value is lost: `rows.Next` returns false and `rows.Err()` (or the
-`Scan` of `QueryRow`) returns an error that says that the work is committed. Do
+`Scan` of `QueryRow`) returns an error that says that every statement ran. Do
 not run the text again on that error. To read the value, send the statements
 one by one.
+
+A `ROLLBACK` in the text, also one to a savepoint, loses the value in the same
+way, in an explicit transaction too. With autocommit on, the work that it did
+not undo is committed.
 
 ### CUBRID → Go Types
 

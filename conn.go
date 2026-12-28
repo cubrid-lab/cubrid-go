@@ -595,7 +595,7 @@ func (c *conn) execSQL(sql string) (*PrepareAndExecuteResult, error) {
 		return nil, c.replyErr(err)
 	}
 	if returnsCallValue(res.StatementType) {
-		value, err := c.finishCall(res.QueryHandle, res.Columns, res.StatementType, res.TotalTupleCount, len(res.Rows))
+		value, err := c.finishCall(res.QueryHandle, res.Columns, res.StatementType, res.ResultInfos, res.TotalTupleCount, len(res.Rows))
 		if err != nil {
 			c.closeCallHandle(res.QueryHandle)
 			return nil, err
@@ -630,10 +630,20 @@ func returnsCallValue(stmtType int) bool {
 // the text. That closed the result of the CALL: there is nothing left to
 // commit, and a FETCH would be refused and open a new transaction. finishCall
 // then sends nothing and returns no rows; Exec succeeds, and rows.Next reports
-// the missing value. The caller holds c.mu.
-func (c *conn) finishCall(qh int, columns []ColumnMetaData, stmtType, total, have int) ([][]interface{}, error) {
+// the missing value.
+//
+// A ROLLBACK in the same text closes that result too, but the reply still
+// reports an open transaction. A FETCH would be refused, or would read the
+// result of a later statement as the value, so none is sent. infos, the
+// statements of the text, shows the ROLLBACK. The caller holds c.mu.
+func (c *conn) finishCall(qh int, columns []ColumnMetaData, stmtType int, infos []ResultInfo, total, have int) ([][]interface{}, error) {
 	if c.casInfo[0] == casInfoStatusOutTran {
 		return nil, nil
+	}
+	for _, info := range infos {
+		if info.StmtType == StmtRollbackWork {
+			total = have
+		}
 	}
 	var fetched [][]interface{}
 	var missing error
@@ -721,7 +731,8 @@ func (e *callRanError) Unwrap() error { return e.cause }
 // errCallValueClosed is what reading the value of a CALL or EVALUATE returns
 // when a later statement of the same text closed its result; see finishCall.
 var errCallValueClosed = &callRanError{
-	msg: "cubrid: every statement of this query ran and is committed, do not run it again; " +
+	msg: "cubrid: every statement of this query ran, do not run it again; " +
+		"with autocommit on, all work that it did not roll back is committed; " +
 		"the value of the CALL or EVALUATE is not available, because a later statement closed its result",
 }
 

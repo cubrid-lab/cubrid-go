@@ -33,6 +33,9 @@ type callServer struct {
 	// commit: the reply to EXECUTE reports no open transaction, and a FETCH is
 	// refused and opens a new one.
 	batchCommitted bool
+	// batchRolledBack answers like "CALL ...; ROLLBACK": the reply to EXECUTE
+	// lists both statements and still reports an open transaction.
+	batchRolledBack bool
 	// endTranCode is the result code of END_TRAN.
 	endTranCode int32
 
@@ -63,7 +66,15 @@ func (s *callServer) serve(nc net.Conn) {
 	execute := newPacketWriter()
 	execute.writeInt(1) // total tuple count
 	execute.writeByte(0)
-	execute.writeInt(0) // result-info count
+	var infos []byte
+	if s.batchRolledBack {
+		infos = []byte{s.stmtType, StmtRollbackWork}
+	}
+	execute.writeInt(int32(len(infos))) // result-info count
+	for _, stmtType := range infos {
+		execute.writeByte(stmtType)
+		execute.writeRawBytes(make([]byte, minResultInfoSize-SizeByte))
+	}
 	execute.writeByte(0)
 	execute.writeInt(0) // shard_id
 
@@ -294,6 +305,41 @@ func TestCallInCommittedBatch(t *testing.T) {
 			}
 			if strings.Contains(string(s.sent(c)), string([]byte{FuncFetch})) {
 				t.Error("a FETCH was sent after the batch was committed")
+			}
+		})
+	}
+}
+
+// In "CALL ...; ROLLBACK" the CAS closes the result of the CALL and still
+// reports an open transaction. A FETCH could then read the result of a later
+// statement of the text, as the fetch reply of callServer stands for here.
+func TestCallInRolledBackBatch(t *testing.T) {
+	const batch = "CALL p(); ROLLBACK"
+	for _, autoCommit := range []bool{true, false} {
+		t.Run("autocommit "+strconv.FormatBool(autoCommit), func(t *testing.T) {
+			s := &callServer{batchRolledBack: true}
+			c := startCall(t, s, autoCommit)
+			if _, err := c.ExecContext(context.Background(), batch, nil); err != nil {
+				t.Fatalf("Exec: %v; the server ran the text", err)
+			}
+			if !c.IsValid() {
+				t.Error("the connection must stay usable")
+			}
+			want := []byte{FuncPrepareAndExecute, FuncEndTran, FuncCloseReqHandle}
+			if !autoCommit {
+				want = []byte{FuncPrepareAndExecute, FuncCloseReqHandle}
+			}
+			if got := s.sent(c); !reflect.DeepEqual(got, want) {
+				t.Errorf("requests %v, want %v", got, want)
+			}
+
+			c = startCall(t, &callServer{batchRolledBack: true}, autoCommit)
+			r, err := c.QueryContext(context.Background(), batch, nil)
+			if err != nil {
+				t.Fatalf("Query: %v; the server ran the text", err)
+			}
+			if err := r.Next(make([]driver.Value, 1)); !errors.Is(err, errCallValueClosed) {
+				t.Errorf("Next error = %v; want errCallValueClosed", err)
 			}
 		})
 	}
@@ -541,6 +587,21 @@ func TestCallBatchIntegration(t *testing.T) {
 	}
 	if !committed(t, 5) {
 		t.Error("the work of the query was not committed")
+	}
+
+	// A ROLLBACK in the text undoes what comes before it, and only that.
+	undone := "EVALUATE 7; " + insert(8) + "; ROLLBACK"
+	for _, text := range []string{undone, undone + "; " + insert(9), undone + "; " + insert(10) + "; SELECT 5"} {
+		if _, err := db.Exec(text); err != nil {
+			t.Errorf("Exec(%q): %v", text, err)
+		}
+	}
+	if committed(t, 8) || !committed(t, 9) || !committed(t, 10) {
+		t.Error("want the INSERT before the ROLLBACK undone and the ones after it committed")
+	}
+	err = db.QueryRow("EVALUATE 7; ROLLBACK; SELECT 5").Scan(&v)
+	if !errors.Is(err, errCallValueClosed) {
+		t.Errorf("value = %d, %v; want errCallValueClosed", v, err)
 	}
 
 	// A failing statement fails the text; nothing claims that it is committed.
