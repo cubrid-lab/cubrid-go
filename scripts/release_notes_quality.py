@@ -74,6 +74,10 @@ def violations(text: str, version: str, repository: str) -> list[str]:
         ):
             errors.append("Full Changelog must end at this version's tag")
 
+    outside = lines[: sections[0][0]] if sections else lines
+    if any(line.startswith(("- ", "* ")) for line in outside):
+        errors.append("list entry outside a section")
+
     seen: set[str] = set()
     bullets = 0
     for idx, (start, title) in enumerate(sections):

@@ -16,3 +16,6 @@ coverage.html
 .idea/
 .vscode/
 .DS_Store
+
+# Compiled Python
+__pycache__/

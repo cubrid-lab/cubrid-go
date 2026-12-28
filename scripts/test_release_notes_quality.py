@@ -76,6 +76,10 @@ class ReleaseNotesQualityTests(unittest.TestCase):
         body = GOOD.replace("with a clearer message", "with a clearer\n  message")
         self.assertTrue(any("wrapped list entry" in x for x in self.check(body)))
 
+    def test_entry_before_the_first_section(self):
+        body = GOOD.replace("### ", "- Report timeouts sooner, by @reviewed-human in the driver.\n\n### ", 1)
+        self.assertTrue(any("outside a section" in x for x in self.check(body)))
+
     def test_wrong_heading(self):
         self.assertTrue(any("heading" in x for x in self.check(GOOD, "v1.3.0")))
 
