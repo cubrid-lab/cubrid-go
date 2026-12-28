@@ -60,25 +60,36 @@ var (
 	errNoKeyBatch = errors.New("cubrid: LastInsertId is not available when the text holds more than one statement")
 	errNoKeyText  = errors.New("cubrid: LastInsertId is not available for this statement: " +
 		"the driver could not read it as an INSERT")
+	errNoKeyEscapes = errors.New("cubrid: LastInsertId is not available: the driver cannot tell whether the backslash " +
+		"in \\' or \\\" escapes the quote")
 	errKeySessionLost = errors.New("the connection was lost before the key was read")
 )
 
-// parseInsert scans sql for an INSERT or REPLACE.
-func parseInsert(sql string) insertText {
-	s := sqlScanner{sql: sql}
+// parseInsert scans sql for an INSERT or REPLACE. escapes says that the session
+// reads a backslash in a string as an escape.
+func parseInsert(sql string, escapes bool) (insertText, error) {
+	s := sqlScanner{sql: sql, escapes: escapes}
+	ins := scanInsert(&s)
+	if s.unclear {
+		return insertText{}, errNoKeyEscapes
+	}
+	return ins, nil
+}
+
+func scanInsert(s *sqlScanner) insertText {
 	tok := s.next()
 	if !tok.is("INSERT") && !tok.is("REPLACE") {
 		return insertText{}
 	}
 	var out insertText
-	tok = out.parseTable(&s)
+	tok = out.parseTable(s)
 	depth := 0
 	for ; tok.kind != tokenEnd; tok = s.next() {
 		switch {
 		case tok.kind == '(':
 			if depth == 0 && out.kind == notInsert {
 				// A column list, or a query in parentheses.
-				after := s
+				after := *s
 				first := after.next()
 				for first.kind == '(' {
 					first = after.next()
@@ -105,9 +116,9 @@ func parseInsert(sql string) insertText {
 		case out.kind != notInsert:
 			out.upsert = out.upsert || tok.is("DUPLICATE")
 		case tok.is("VALUES"), tok.is("VALUE"):
-			out.kind, out.values = insertValues, s
+			out.kind, out.values = insertValues, *s
 		case tok.is("SET"):
-			out.kind, out.values = insertSet, s
+			out.kind, out.values = insertSet, *s
 		case tok.is("DEFAULT"):
 			out.kind = insertDefault
 		case tok.is("SELECT"), tok.is("WITH"):
@@ -232,6 +243,14 @@ func (t sqlToken) is(keyword string) bool {
 type sqlScanner struct {
 	sql string
 	pos int
+	// escapes says that a backslash in a string takes the character after it as
+	// it is, as in a session with no_backslash_escapes=no. By default it is an
+	// ordinary character.
+	escapes bool
+	// unclear is set after a \" between double quotes if escapes is set. It
+	// ends a name, but not a string, and which of the two double quotes hold is
+	// a parameter of the server (ansi_quotes).
+	unclear bool
 }
 
 func (s *sqlScanner) next() sqlToken {
@@ -271,7 +290,8 @@ func (s *sqlScanner) skipPast(rest, end string) {
 }
 
 // quoted reads a token that starts with the quote ch and returns what the
-// quotes hold. A doubled closing quote stands for itself.
+// quotes hold. A doubled closing quote stands for itself. Backslashes stay in
+// the text, which matters only for names.
 func (s *sqlScanner) quoted(ch byte) string {
 	if ch == '[' {
 		ch = ']'
@@ -279,6 +299,11 @@ func (s *sqlScanner) quoted(ch byte) string {
 	s.pos++
 	start, end := s.pos, len(s.sql)
 	for ; s.pos < len(s.sql); s.pos++ {
+		if s.escapes && s.sql[s.pos] == '\\' && (ch == '\'' || ch == '"') && s.pos+1 < len(s.sql) {
+			s.pos++
+			s.unclear = s.unclear || ch == '"' && s.sql[s.pos] == '"'
+			continue
+		}
 		if s.sql[s.pos] != ch {
 			continue
 		}
@@ -335,9 +360,10 @@ func isWordByte(ch byte) bool {
 // execResultLocked is the Result of an Exec that ran on session, a value of
 // c.generation, and whose reply has arrived. A failed lookup of the generated
 // key is an error of Result.LastInsertId, not of Exec, because the statement
-// ran. If execResultLocked fails, it has retired the connection. The caller
+// ran. If execResultLocked fails, it has retired the connection. prepared is
+// the statement whose handle ran, or nil if sql was sent just before. The caller
 // holds c.mu.
-func (c *conn) execResultLocked(session uint64, sql string, args []driver.Value, stmtType int, infos []ResultInfo) (driver.Result, error) {
+func (c *conn) execResultLocked(session uint64, sql string, args []driver.Value, stmtType int, infos []ResultInfo, prepared *stmt) (driver.Result, error) {
 	if err := c.commitTextLocked(infos); err != nil {
 		return nil, err
 	}
@@ -345,8 +371,21 @@ func (c *conn) execResultLocked(session uint64, sql string, args []driver.Value,
 	for _, info := range infos {
 		res.rowsAffected += int64(info.ResultCount)
 	}
-	if stmtType == StmtInsert {
-		res.lastInsertID, res.lastInsertIDErr = c.lastInsertIDLocked(session, parseInsert(sql), args, res.rowsAffected)
+	switch {
+	case stmtType != StmtInsert:
+	case len(infos) > 1:
+		res.lastInsertIDErr = errNoKeyBatch
+	default:
+		escapes, err := c.readsEscapesLocked(session, sql, prepared)
+		var ins insertText
+		if err == nil {
+			ins, err = parseInsert(sql, escapes)
+		}
+		if err != nil {
+			res.lastInsertIDErr = err
+			break
+		}
+		res.lastInsertID, res.lastInsertIDErr = c.lastInsertIDLocked(session, ins, args, res.rowsAffected)
 	}
 	return res, nil
 }
@@ -389,10 +428,7 @@ func (c *conn) lastInsertIDLocked(session uint64, ins insertText, args []driver.
 	}
 	layout, id, err := c.tableAndLastIDLocked(session, ins.table)
 	if err != nil {
-		if errors.Is(err, driver.ErrBadConn) { // must not make a caller run the INSERT again
-			err = errKeySessionLost
-		}
-		return 0, c.afterRunErr("the INSERT ran, but", "reading its generated key", err)
+		return 0, c.keyLookupErr(err)
 	}
 	if layout != nil {
 		if generated, err := ins.generatesKey(layout, args, affected); !generated {
@@ -400,6 +436,62 @@ func (c *conn) lastInsertIDLocked(session uint64, ins insertText, args []driver.
 		}
 	}
 	return insertID(id)
+}
+
+func (c *conn) keyLookupErr(err error) error {
+	if errors.Is(err, driver.ErrBadConn) { // must not make a caller run the INSERT again
+		err = errKeySessionLost
+	}
+	return c.afterRunErr("the INSERT ran, but", "reading its generated key", err)
+}
+
+// escapeMode says how a session reads a backslash in a string.
+type escapeMode uint8
+
+const (
+	escapesUnread   escapeMode = iota // the driver has not asked yet
+	escapesOrdinary                   // an ordinary character, the default
+	escapesActive                     // an escape: no_backslash_escapes=no
+)
+
+// readsEscapesLocked reports whether the server took a backslash in sql as an
+// escape when it compiled sql. It asks the server only if sql has a backslash
+// before a quote, because otherwise every string ends at the same place anyway.
+//
+// The server compiles a prepared statement when it is prepared, and the
+// parameter can have changed since, which the driver cannot see. So if a
+// statement that could do that has run in between, the driver relies on the
+// answer only if it has always been the same for this handle.
+func (c *conn) readsEscapesLocked(session uint64, sql string, prepared *stmt) (bool, error) {
+	if !strings.Contains(sql, `\'`) && !strings.Contains(sql, `\"`) {
+		return false, nil
+	}
+	if c.escapes == escapesUnread {
+		res, err := c.lookupLocked(session, `SELECT CHAR_LENGTH('\\')`)
+		if err != nil {
+			return false, c.keyLookupErr(err)
+		}
+		if len(res.Rows) != 1 || len(res.Rows[0]) != 1 {
+			return false, errNoKeyEscapes
+		}
+		switch res.Rows[0][0] {
+		case int64(1):
+			c.escapes = escapesActive
+		case int64(2):
+			c.escapes = escapesOrdinary
+		default:
+			return false, errNoKeyEscapes
+		}
+	}
+	if prepared != nil {
+		if prepared.settings == c.settings {
+			prepared.escapes = c.escapes
+		} else if prepared.escapes != c.escapes {
+			prepared.escapes = escapesUnread // this execution may have compiled it again
+			return false, errNoKeyEscapes
+		}
+	}
+	return c.escapes == escapesActive, nil
 }
 
 // tableLayout says which columns a table has and which are AUTO_INCREMENT.
@@ -417,18 +509,26 @@ func (l *tableLayout) isAuto(column string) bool {
 	return false
 }
 
-// dropLayoutsAfter drops the kept layouts if one of the statements that ran on
-// this connection may have changed what the name of a table means: DDL,
-// ROLLBACK, a CALL of login() and others. It keeps them only after statements
-// that are known not to. The callers drop the layouts after an error of the
-// server too, because it can have undone the DDL of the whole transaction, for
-// example to end a deadlock.
-func (c *conn) dropLayoutsAfter(infos []ResultInfo) {
+// forgetSettings drops the layouts and the escape mode that the driver has read
+// from the session. The callers use it after an error of the server too, because
+// that can have undone the DDL of the whole transaction, for example to end a
+// deadlock.
+func (c *conn) forgetSettings() {
+	c.layouts = nil
+	c.escapes = escapesUnread
+	c.settings++
+}
+
+// forgetSettingsAfter calls forgetSettings if one of the statements that ran on
+// this connection may have changed what the name of a table or a backslash
+// means: DDL, ROLLBACK, SET SYSTEM PARAMETERS, a CALL of login() and others. It
+// does nothing only after statements that are known not to.
+func (c *conn) forgetSettingsAfter(infos []ResultInfo) {
 	for _, info := range infos {
 		switch info.StmtType {
 		case StmtSelect, StmtInsert, StmtUpdate, StmtDelete:
 		default:
-			c.layouts = nil
+			c.forgetSettings()
 		}
 	}
 }

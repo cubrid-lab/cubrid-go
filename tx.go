@@ -64,7 +64,7 @@ func (t *tx) end(kind byte) error {
 	c.autoCommit = c.defaultAutoCommit
 	c.txIsolation = 0
 	if kind == TxRollback {
-		c.layouts = nil // it can undo DDL
+		c.forgetSettings() // it can undo DDL
 	}
 	if err := c.checkReconnect(); err != nil {
 		return err

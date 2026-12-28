@@ -733,6 +733,99 @@ func TestLastInsertIdWithCollectionIntegration(t *testing.T) {
 	}
 }
 
+// Where a string with \' in it ends depends on no_backslash_escapes, which a
+// session can change.
+func TestLastInsertIdWithBackslashIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	ctx := context.Background()
+	db := openIntegrationDB(t)
+	table := newOwnedTable(t, db, "escaped", "v VARCHAR(100), id INT AUTO_INCREMENT PRIMARY KEY")
+	c, err := openIntegrationDB(t).Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	set := func(noEscapes string) {
+		t.Helper()
+		if _, err := c.ExecContext(ctx, "SET SYSTEM PARAMETERS 'no_backslash_escapes="+noEscapes+"'"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer set("yes")
+	type insert func(query string, args ...any) (sql.Result, error)
+	next := int64(1)
+	check := func(name string, value string, id int64, res sql.Result, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got, err := res.LastInsertId(); got != id || err != nil {
+			t.Errorf("%s: LastInsertId = %d, %v; want %d", name, got, err, id)
+		}
+		var stored string
+		if err := db.QueryRow("SELECT v FROM " + table + " ORDER BY id DESC LIMIT 1").Scan(&stored); err != nil || stored != value {
+			t.Errorf("%s: stored %q, %v; want %q", name, stored, err, value)
+		}
+	}
+	paths := map[string]insert{
+		"Exec": func(query string, args ...any) (sql.Result, error) { return c.ExecContext(ctx, query, args...) },
+		"Prepare": func(query string, args ...any) (sql.Result, error) {
+			st, err := c.PrepareContext(ctx, query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = st.Close() }()
+			return st.ExecContext(ctx, args...)
+		},
+	}
+	into := "INSERT INTO " + table
+	for name, run := range paths {
+		// Escapes are off by default: \' ends the string.
+		res, err := run(into + ` VALUES ('a\', NULL) -- ', 5)`)
+		check(name, `a\`, next, res, err)
+		res, err = run(into+` VALUES ('C:\', ?)`, nil)
+		check(name, `C:\`, next+1, res, err)
+		set("no")
+		res, err = run(into + ` VALUES ('a\'b', NULL)`)
+		check(name, `a'b`, next+2, res, err)
+		res, err = run(into+` VALUES ('C:\\', ?)`, nil)
+		check(name, `C:\`, next+3, res, err)
+		res, err = run(fmt.Sprintf("%s SET v = 'a\\', id = NULL, v = ', id = %d", into, next+100))
+		check(name, `a', id = NULL, v = `, 0, res, err)
+		set("yes")
+		next += 4
+		if _, err := db.Exec(fmt.Sprintf("DELETE FROM %s WHERE id > %d", table, next)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A prepared INSERT keeps the way in which it was compiled.
+	st, err := c.PrepareContext(ctx, into+` VALUES ('a\', NULL) -- ', 5)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	res, err := st.ExecContext(ctx)
+	check("prepared", `a\`, next, res, err)
+	set("no")
+	if res, err = st.ExecContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := res.LastInsertId(); !errors.Is(err, errNoKeyEscapes) {
+		t.Errorf("after a change of the parameter: LastInsertId = %d, %v; want an error", id, err)
+	}
+
+	// The text itself changes the parameter after its INSERT.
+	if res, err = c.ExecContext(ctx, into+` VALUES ('a\'b', NULL); SET SYSTEM PARAMETERS 'no_backslash_escapes=yes'`); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := res.LastInsertId(); !errors.Is(err, errNoKeyBatch) {
+		t.Errorf("several statements: LastInsertId = %d, %v; want an error", id, err)
+	}
+}
+
 // The driver cannot read the columns of the table for a user with only the
 // INSERT privilege, and returns the last id of the session.
 func TestInsertWithoutSelectPrivilegeIntegration(t *testing.T) {

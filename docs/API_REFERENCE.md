@@ -773,6 +773,7 @@ id, err := result.LastInsertId()
 | `EXECUTE st USING ...` where `st` was prepared from an `INSERT` with the SQL statement `PREPARE` | An error. The text does not show the `INSERT` (`db.Prepare` is not affected) |
 | A table of another server (`t@server`) | 0. The value is generated in a session that the driver does not see |
 | The generated value does not fit in an `int64` (a `NUMERIC` column) | An error |
+| The text has `\'` or `\"` in it, and the driver cannot tell whether the backslash is an escape (see below) | An error |
 | Any other statement | 0 |
 
 If a table has several `AUTO_INCREMENT` columns, the value is one that the server generated for one of them, not one that the statement gives: with two such columns, `INSERT INTO t (v, id) VALUES (1, 7)` returns the value of the other column.
@@ -786,6 +787,13 @@ Which column is `AUTO_INCREMENT` is one more query, on the first `INSERT` into a
 - If the lookup fails, for example because the context ends during it, `Exec` still succeeds, because the `INSERT` has run, and `LastInsertId` returns the error.
 - If the connection is lost before the lookup, `LastInsertId` returns an error too. A new session does not know the id.
 - The lookup reads the definition of the table, so it can wait for a session that is just altering the table.
+
+**Backslashes.** Where a string such as `'a\'` ends depends on the parameter `no_backslash_escapes` of the session. So if the text has a backslash directly before a quote, the driver asks the session with one more query, and keeps the answer until a statement runs that could change it. `LastInsertId` returns an error if the driver still cannot tell:
+
+- The `INSERT` is a prepared statement. The server reads its text in `Prepare`, and the parameter may have changed since. After `SET SYSTEM PARAMETERS`, DDL, `CALL`, a rollback or a statement that failed on the same connection, the driver trusts the answer only if it already had the same one from an earlier `Exec` of this statement.
+- The session has `no_backslash_escapes=no`, and the text has `\"` between double quotes. These can hold a name or a string, depending on the parameter `ansi_quotes`.
+
+Pass such a string as an argument to avoid this.
 
 **Limits.** In these cases the driver cannot tell, and `LastInsertId` can be the id of an earlier `INSERT` if this one generated none:
 

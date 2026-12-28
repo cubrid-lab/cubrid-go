@@ -57,19 +57,19 @@ func TestParseInsert(t *testing.T) {
 		{"/* INSERT INTO t VALUES (1)", notInsert, "", nil},
 		{"", notInsert, "", nil},
 	} {
-		got := parseInsert(tc.sql)
-		if got.kind != tc.kind || got.table != tc.table || !reflect.DeepEqual(got.columns, tc.columns) || got.remote || got.upsert {
+		got, err := parseInsert(tc.sql, false)
+		if err != nil || got.kind != tc.kind || got.table != tc.table || !reflect.DeepEqual(got.columns, tc.columns) || got.remote || got.upsert {
 			t.Errorf("parseInsert(%q) = %+v; want kind %d, table %q, columns %q", tc.sql, got, tc.kind, tc.table, tc.columns)
 		}
 	}
 	for _, sql := range []string{"INSERT INTO t@srv (a) VALUES (1)", "INSERT INTO dba.t@[srv] SELECT 1", "REPLACE INTO [t] @ srv SET a = 1"} {
-		if got := parseInsert(sql); !got.remote || got.kind == notInsert {
+		if got, _ := parseInsert(sql, false); !got.remote || got.kind == notInsert {
 			t.Errorf("parseInsert(%q) = %+v; want a remote table", sql, got)
 		}
 	}
 	for _, sql := range []string{"INSERT INTO t VALUES (1) ON DUPLICATE KEY UPDATE a = 1", "INSERT INTO t SET a = 1 on duplicate key update a = 1",
 		"INSERT INTO t SELECT 1 ON DUPLICATE KEY UPDATE a = 1"} {
-		if !parseInsert(sql).upsert {
+		if got, _ := parseInsert(sql, false); !got.upsert {
 			t.Errorf("parseInsert(%q): want an upsert", sql)
 		}
 	}
@@ -138,9 +138,59 @@ func TestGeneratesKey(t *testing.T) {
 		{"INSERT INTO t SET v = {1, 2}, id = NULL", one, nil, 1, yes},
 		{"INSERT INTO t SET v = {1, id = NULL, 2}, id = 5", one, nil, 1, no},
 	} {
-		got, err := parseInsert(tc.sql).generatesKey(tc.layout, tc.args, tc.affected)
+		ins, err := parseInsert(tc.sql, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := ins.generatesKey(tc.layout, tc.args, tc.affected)
 		if got != (tc.want == yes) || (err != nil) != (tc.want == unknown) {
 			t.Errorf("%s %v, %d rows, %+v: %v, %v; want %d", tc.sql, tc.args, tc.affected, tc.layout.columns, got, err, tc.want)
+		}
+	}
+}
+
+// Where a string with a backslash before a quote ends depends on the session.
+func TestInsertWithBackslash(t *testing.T) {
+	layout := &tableLayout{columns: []string{"v", "id"}, auto: []bool{false, true}}
+	const yes, no, batch, unknown = 1, 0, 2, -1
+	for _, tc := range []struct {
+		sql               string
+		ordinary, escapes int // how a backslash is read
+	}{
+		{`INSERT INTO t VALUES ('a\\', NULL)`, yes, yes},
+		{`INSERT INTO t VALUES ('a\\', 5)`, no, no},
+		{`INSERT INTO t VALUES ('a\'b', NULL)`, no, yes}, // valid only with escapes
+		{`INSERT INTO t VALUES ('a\', NULL) -- ', 5)`, yes, no},
+		{`INSERT INTO t VALUES ('a\', 5) -- ', NULL)`, no, yes},
+		{`INSERT INTO t VALUES ('a\', 5); SELECT 1 -- ', NULL)`, batch, yes},
+		{`INSERT INTO t VALUES ('a\"b', NULL)`, yes, yes},
+		{`INSERT INTO t VALUES ('a"\\', NULL)`, yes, yes},
+		{"INSERT INTO t (v, `a\\`, [b\\], id) VALUES ('1', 2, 3, NULL)", yes, yes},
+		{`INSERT INTO t (v, "i\d", "id") VALUES (1, 2, NULL)`, yes, yes},
+		{`INSERT INTO t (v, "x\", "id") VALUES (1, 2, NULL)`, yes, unknown},
+		{`INSERT INTO t VALUES ("a\"b", NULL)`, no, unknown},
+		{`INSERT INTO t VALUES ('a\`, no, no}, // not valid, must not panic
+		{`INSERT INTO "t\`, no, no},
+	} {
+		for _, escapes := range []bool{false, true} {
+			want := tc.ordinary
+			if escapes {
+				want = tc.escapes
+			}
+			got := no
+			ins, err := parseInsert(tc.sql, escapes)
+			if err != nil {
+				got = unknown
+			} else if ins.kind == insertBatch {
+				got = batch
+			} else if generated, err := ins.generatesKey(layout, nil, 1); err != nil {
+				t.Errorf("%s: %v", tc.sql, err)
+			} else if generated {
+				got = yes
+			}
+			if got != want {
+				t.Errorf("%s, escapes %v: %d, want %d", tc.sql, escapes, got, want)
+			}
 		}
 	}
 }
@@ -166,6 +216,7 @@ type insertServer struct {
 	view    bool             // t is a view
 	lastID  int64
 	rows    int32 // affected by an INSERT
+	escapes bool  // the session has no_backslash_escapes=no
 	// answer, if set, decides what happens to a request, by its name in log.
 	answer func(request string) insertAnswer
 
@@ -190,6 +241,7 @@ const (
 	viewQuery   = "SELECT class_name FROM db_class WHERE class_type = 'VCLASS' AND class_name = 't' AND owner_name = UPPER('dba')"
 	bothQuery   = "SELECT LAST_INSERT_ID(), t.* FROM db_root r LEFT JOIN (SELECT * FROM t WHERE 1 = 0) t ON 1 = 1"
 	idQuery     = "SELECT LAST_INSERT_ID()"
+	escapeQuery = `SELECT CHAR_LENGTH('\\')`
 )
 
 func (s *insertServer) serve(nc net.Conn) {
@@ -268,6 +320,12 @@ func (s *insertServer) serve(nc net.Conn) {
 			reply = selectBody(append([]ColumnMetaData{{Name: "last_insert_id()"}}, s.columns...), true, s.lastID)
 		case request == idQuery:
 			reply = selectBody([]ColumnMetaData{{Name: "last_insert_id()"}}, true, s.lastID)
+		case request == escapeQuery:
+			length := int64(2)
+			if s.escapes {
+				length = 1
+			}
+			reply = selectBody([]ColumnMetaData{{Name: "l"}}, true, length)
 		case request == "COMMIT":
 			s.committed, s.pending, inTran = s.committed+s.pending, 0, false
 			reply = make([]byte, SizeInt)
@@ -517,6 +575,112 @@ func TestLastInsertIdNotStale(t *testing.T) {
 	}
 }
 
+// The driver asks how the session reads backslashes, but only for a text in
+// which that can matter, and once.
+func TestInsertAsksForEscapes(t *testing.T) {
+	ctx := context.Background()
+	const sql = `INSERT INTO t (v, id) VALUES (1, 5) -- \'`
+	for path, exec := range insertPaths {
+		for _, tc := range []struct {
+			text string // after INSERT INTO t (v, id)
+			// What LastInsertId returns for each way to read it.
+			ordinary, escapes int64
+			asks              int
+		}{
+			{`VALUES (1 + LENGTH('a\', NULL)) -- '), 5)`, 0, 0, 1},
+			{`SELECT 1`, 0, 0, 0},
+			{`VALUES (1 + LENGTH('\n\\'), NULL)`, 7, 7, 1},
+			{`VALUES (1 + LENGTH('\n'), NULL)`, 7, 7, 0},
+			{`VALUES (1 + LENGTH('a\'), NULL) -- '), 5)`, 7, 0, 1},
+			{`VALUES (1 + LENGTH('a\'), 5) -- '), NULL)`, 0, 7, 1},
+		} {
+			for _, escapes := range []bool{false, true} {
+				want := tc.ordinary
+				if escapes {
+					want = tc.escapes
+				}
+				s := &insertServer{lastID: 7, escapes: escapes}
+				c := startInsert(t, s, true)
+				for i := 0; i < 2; i++ {
+					res, err := exec(ctx, c, "INSERT INTO t (v, id) "+tc.text)
+					if err != nil {
+						t.Fatalf("%s, %s: %v", path, tc.text, err)
+					}
+					if id, err := res.LastInsertId(); id != want || (err != nil) != (tc.text == "SELECT 1") {
+						t.Errorf("%s, %s, escapes %v: LastInsertId = %d, %v; want %d", path, tc.text, escapes, id, err, want)
+					}
+				}
+				if log := s.stop(c); count(log, escapeQuery) != tc.asks {
+					t.Errorf("%s, %s: requests %q; want %d for the escapes", path, tc.text, log, tc.asks)
+				}
+			}
+		}
+
+		// No answer, no id.
+		for _, answer := range []insertAnswer{answerCompileError, answerOtherError, answerMalformed, closeInstead} {
+			s := &insertServer{lastID: 7, answer: func(request string) insertAnswer {
+				if request == escapeQuery {
+					return answer
+				}
+				return answerNormally
+			}}
+			c := startInsert(t, s, true)
+			res, err := exec(ctx, c, sql)
+			if err != nil {
+				t.Fatalf("%s, answer %d: %v", path, answer, err)
+			}
+			if id, err := res.LastInsertId(); id != 0 || err == nil || errors.Is(err, driver.ErrBadConn) || !strings.Contains(err.Error(), "the INSERT ran") {
+				t.Errorf("%s, answer %d: LastInsertId = %d, %v; want an error", path, answer, id, err)
+			}
+			if log := s.stop(c); count(log, "INSERT") != 1 {
+				t.Errorf("%s, answer %d: requests %q; want one INSERT", path, answer, log)
+			}
+		}
+	}
+}
+
+// The server compiles a prepared INSERT when it is prepared. If the session may
+// have been set otherwise since, the driver must not go by how it reads
+// backslashes now.
+func TestPreparedInsertKeepsItsEscapes(t *testing.T) {
+	ctx := context.Background()
+	s := &insertServer{lastID: 7}
+	c := startInsert(t, s, true)
+	prepare := func() *stmt {
+		t.Helper()
+		st, err := c.PrepareContext(ctx, `INSERT INTO t (v, id) VALUES (LENGTH('a\'), NULL) -- '), 5)`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.(*stmt)
+	}
+	set := func(escapes bool) {
+		s.escapes = escapes
+		c.forgetSettingsAfter([]ResultInfo{{StmtType: StmtCall}})
+	}
+	insert := func(name string, st *stmt, want int64, wantErr error) {
+		t.Helper()
+		res, err := st.ExecContext(ctx, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if id, err := res.LastInsertId(); id != want || !errors.Is(err, wantErr) {
+			t.Errorf("%s: LastInsertId = %d, %v; want %d, %v", name, id, err, want, wantErr)
+		}
+	}
+	used, unused := prepare(), prepare()
+	insert("first use", used, 7, nil)
+	set(false)
+	insert("another statement ran", used, 7, nil)
+	insert("another statement ran before the first use", unused, 0, errNoKeyEscapes)
+	set(true)
+	insert("set to yes", used, 0, errNoKeyEscapes)
+	insert("prepared with yes", prepare(), 0, nil)
+	set(false)
+	insert("set back", used, 0, errNoKeyEscapes)
+	insert("prepared again", prepare(), 7, nil)
+}
+
 // The driver reads the layout again if the table has got other columns.
 func TestLayoutReadAgain(t *testing.T) {
 	s := &insertServer{lastID: 7, columns: []ColumnMetaData{{Name: "v"}}}
@@ -555,12 +719,12 @@ func TestLayoutDropped(t *testing.T) {
 		dropped bool
 	}{
 		{"DML", func(c *conn) error {
-			c.dropLayoutsAfter(infos(StmtSelect, StmtInsert, StmtUpdate, StmtDelete))
+			c.forgetSettingsAfter(infos(StmtSelect, StmtInsert, StmtUpdate, StmtDelete))
 			return nil
 		}, false},
-		{"DDL", func(c *conn) error { c.dropLayoutsAfter(infos(StmtSelect, StmtAlterClass)); return nil }, true},
-		{"CALL", func(c *conn) error { c.dropLayoutsAfter(infos(StmtCall)); return nil }, true},
-		{"ROLLBACK", func(c *conn) error { c.dropLayoutsAfter(infos(StmtRollbackWork)); return nil }, true},
+		{"DDL", func(c *conn) error { c.forgetSettingsAfter(infos(StmtSelect, StmtAlterClass)); return nil }, true},
+		{"CALL", func(c *conn) error { c.forgetSettingsAfter(infos(StmtCall)); return nil }, true},
+		{"ROLLBACK", func(c *conn) error { c.forgetSettingsAfter(infos(StmtRollbackWork)); return nil }, true},
 		{"commit", func(c *conn) error { return (&tx{conn: c}).Commit() }, false},
 		{"rollback", func(c *conn) error { return (&tx{conn: c}).Rollback() }, true},
 		{"reconnect", func(c *conn) error { _ = c.connect(); return nil }, true},

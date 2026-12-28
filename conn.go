@@ -65,6 +65,11 @@ type conn struct {
 	// layouts holds the columns of the tables that INSERTs on this connection
 	// have used; see tableAndLastIDLocked.
 	layouts map[string]*tableLayout
+	// escapes is how the session reads a backslash in a string, as far as an
+	// INSERT needed to know; see readsEscapesLocked.
+	escapes escapeMode
+	// settings counts the calls of forgetSettings.
+	settings uint64
 	// sockMu lets the cancel watcher read socket while the request goroutine,
 	// which holds mu for the whole request, replaces it during a reconnect.
 	// socket is written only with both mu and sockMu held (see setSocket), or
@@ -118,7 +123,7 @@ func (c *conn) connect() error {
 	// Invalidate the handles of the previous session before any new socket
 	// can be used, even if this handshake fails part way.
 	c.generation++
-	c.layouts = nil
+	c.forgetSettings()
 	// A reconnect runs inside a request: dial with the request's context, so
 	// canceling the request or reaching its deadline aborts the dial.
 	// connector.Connect passes the caller's context the same way.
@@ -596,10 +601,10 @@ func (c *conn) execSQL(sql string) (*PrepareAndExecuteResult, error) {
 	}
 	res, err := ParsePrepareAndExecute(resp, c.protoVer)
 	if err != nil {
-		c.layouts = nil
+		c.forgetSettings()
 		return nil, c.replyErr(err)
 	}
-	c.dropLayoutsAfter(res.ResultInfos)
+	c.forgetSettingsAfter(res.ResultInfos)
 	if returnsCallValue(res.StatementType) {
 		value, err := c.finishCall(res.QueryHandle, res.Columns, res.StatementType, res.ResultInfos, res.TotalTupleCount, len(res.Rows))
 		if err != nil {
@@ -820,6 +825,7 @@ func (c *conn) prepareLocked(query string) (driver.Stmt, error) {
 		stmtType:    res.StatementType,
 		bindCount:   res.BindCount,
 		columns:     res.Columns,
+		settings:    c.settings,
 	}, nil
 }
 
@@ -1105,7 +1111,7 @@ func (c *conn) ExecContext(ctx context.Context, query string, args []driver.Name
 	// even if ctx ended meanwhile. Only a request whose reply was still
 	// outstanding returns ctx's error (above).
 	gen := c.generation
-	result, err := c.execResultLocked(gen, query, nil, res.StatementType, res.ResultInfos)
+	result, err := c.execResultLocked(gen, query, nil, res.StatementType, res.ResultInfos, nil)
 	if res.QueryHandle > 0 && err == nil {
 		c.closeQueryHandle(res.QueryHandle, gen)
 	}
