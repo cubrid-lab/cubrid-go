@@ -1,6 +1,7 @@
 package cubrid
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -24,6 +25,8 @@ type textServer struct {
 	committed bool
 	// single answers like a text with one statement.
 	single bool
+	// set makes the column a SET, whose values the driver cannot return.
+	set bool
 	// fail says what happens to END_TRAN: "refuse", "drop" or "stall".
 	fail string
 
@@ -62,7 +65,11 @@ func (s *textServer) serve(nc net.Conn) {
 			open = !s.committed
 			w := newPacketWriter()
 			w.writeInt(1) // handle
-			w.writeRawBytes(columnInfoBlock("v")[1:])
+			columns := columnInfoBlock("v")[1:]
+			if s.set {
+				columns[bytes.IndexByte(columns, TypeInt)] = TypeSet
+			}
+			w.writeRawBytes(columns)
 			w.writeInt(2) // total tuple count
 			w.writeByte(0)
 			infos := []byte{StmtSelect, StmtInsert}
@@ -231,6 +238,39 @@ func TestQueryTextReportsAFailedCommit(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// If a value cannot be returned, database/sql closes the rows itself and drops
+// the error of Close. If the COMMIT fails then, the caller must still learn it,
+// together with the first error.
+func TestQueryTextReportsAFailedCommitAfterABadValue(t *testing.T) {
+	for _, fail := range []string{"", "refuse", "drop"} {
+		t.Run("COMMIT "+fail, func(t *testing.T) {
+			s := &textServer{inline: 1, set: true, fail: fail}
+			c := startText(t, s, true)
+			db := sql.OpenDB(fixedConnector{c: c})
+			defer func() { _ = db.Close() }()
+			rows, err := db.Query("SELECT v FROM t; INSERT INTO t VALUES (1)")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = rows.Close() }()
+			if rows.Next() {
+				t.Fatal("a row with a SET was returned")
+			}
+			err = rows.Err()
+			if err == nil || !strings.Contains(err.Error(), "SET values are not supported") ||
+				strings.Contains(err.Error(), "the statements ran") != (fail != "") || errors.Is(err, driver.ErrBadConn) {
+				t.Errorf("rows.Err() = %v", err)
+			}
+			if c.IsValid() != (fail == "") {
+				t.Errorf("IsValid = %v", c.IsValid())
+			}
+			if n := bytes.Count(s.sent(c), []byte{FuncEndTran}); n != 1 {
+				t.Errorf("%d COMMITs sent, want 1", n)
+			}
+		})
 	}
 }
 

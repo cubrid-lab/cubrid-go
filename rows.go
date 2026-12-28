@@ -104,7 +104,31 @@ func (r *rows) detachStmt() {
 }
 
 // Next advances to the next row, fetching more from the server when needed.
+//
+// After an error other than io.EOF, database/sql closes the rows itself and
+// drops the error of Close. So if that Close would commit a query with several
+// statements (see conn.queryTextLocked), Next does it and returns both errors.
 func (r *rows) Next(dest []driver.Value) error {
+	err := r.next(dest)
+	if err == nil || err == io.EOF || !r.commitsOnClose() {
+		return err
+	}
+	if closeErr := r.Close(); closeErr != nil {
+		return errors.Join(err, closeErr)
+	}
+	return err
+}
+
+// commitsOnClose reports whether Close would send a COMMIT; see
+// conn.commitTextIfReadLocked.
+func (r *rows) commitsOnClose() bool {
+	c := r.conn
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.textUncommitted && c.autoCommit && c.openRows.Load() <= 1
+}
+
+func (r *rows) next(dest []driver.Value) error {
 	if r.closed {
 		return io.EOF
 	}
