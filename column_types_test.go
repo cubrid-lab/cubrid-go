@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -50,6 +51,28 @@ func TestColumnMetadataNullableByte(t *testing.T) {
 		}
 		if cols[0].IsNullable != tc.want {
 			t.Errorf("byte %d: IsNullable = %t, want %t", tc.notNull, cols[0].IsNullable, tc.want)
+		}
+	}
+}
+
+func TestColumnTypeNullableUnknownWhenStatementMayAddNulls(t *testing.T) {
+	for query, wantOK := range map[string]bool{
+		"SELECT id FROM t":                                   true,
+		"SELECT id FROM t WHERE (a + 1) > 2":                 true,
+		"SELECT id FROM joined":                              true,
+		"SELECT b.id FROM a LEFT OUTER\njoin b ON a.x = b.x": false,
+		"SELECT b.id FROM a, b WHERE a.x = b.x(+)":           false,
+		"SELECT b.id FROM a, b WHERE a.x = b.x ( + /*o*/ )":  false,
+		"SELECT id FROM t GROUP BY id WITH ROLLUP":           false,
+	} {
+		r := &rows{query: query, columns: []ColumnMetaData{
+			{ColumnType: TypeInt, TableName: "t"}, {ColumnType: TypeInt, TableName: "t", IsNullable: true},
+		}}
+		if nullable, ok := r.ColumnTypeNullable(0); nullable || ok != wantOK {
+			t.Errorf("%s: NOT NULL column = %t, %t; want false, %t", query, nullable, ok, wantOK)
+		}
+		if nullable, ok := r.ColumnTypeNullable(1); !nullable || !ok {
+			t.Errorf("%s: nullable column = %t, %t; want true, true", query, nullable, ok)
 		}
 	}
 }
@@ -131,6 +154,55 @@ func TestIntegrationColumnTypes(t *testing.T) {
 		if !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s:\ngot  %q\nwant %q", tc.query, got, tc.want)
 		}
+	}
+
+	// Each statement returns NULL for the NOT NULL column id, which the server
+	// still marks as not null.
+	if _, err := db.Exec("INSERT INTO " + tbl + " (id, n, c) VALUES (7, 1, 'c')"); err != nil {
+		t.Fatalf("INSERT: %v", err)
+	}
+	for _, query := range []string{
+		"SELECT b.id FROM " + tbl + " a LEFT JOIN " + tbl + " b ON b.id = a.id + 1",
+		"SELECT id FROM " + tbl + " GROUP BY id WITH ROLLUP HAVING id IS NULL",
+	} {
+		// With an argument the statement is prepared first, on another code path.
+		for _, args := range [][]interface{}{nil, {1}} {
+			q := query
+			if args != nil {
+				q = strings.Replace(query, "SELECT ", "SELECT ?, ", 1)
+			}
+			rs, err := db.Query(q, args...)
+			if err != nil {
+				t.Fatalf("%s: %v", q, err)
+			}
+			types, err := rs.ColumnTypes()
+			if err != nil {
+				t.Fatal(err)
+			}
+			last := types[len(types)-1]
+			if nullable, ok := last.Nullable(); ok {
+				t.Errorf("%s: Nullable = %t, true; want unknown", q, nullable)
+			}
+			sawNull := false
+			for rs.Next() {
+				values := make([]interface{}, len(types))
+				dest := make([]interface{}, len(types))
+				for i := range values {
+					dest[i] = &values[i]
+				}
+				if err := rs.Scan(dest...); err != nil {
+					t.Fatal(err)
+				}
+				sawNull = sawNull || values[len(values)-1] == nil
+			}
+			if err := rs.Err(); err != nil || !sawNull {
+				t.Errorf("%s: NULL in id = %t, err = %v; want a NULL", q, sawNull, err)
+			}
+			_ = rs.Close()
+		}
+	}
+	if _, err := db.Exec("DELETE FROM " + tbl); err != nil {
+		t.Fatal(err)
 	}
 
 	// ScanType is the type of the values that a row actually holds.

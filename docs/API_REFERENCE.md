@@ -519,13 +519,13 @@ When reading result rows, the driver returns these Go types:
 | `ScanType()` | the Go type of the table above. `interface {}` for `BLOB`, `CLOB`, collections, a column without a type (`SELECT NULL`, `SELECT ?`) and `CALL` results | |
 | `Length()` | the declared length: characters for `CHAR` and `VARCHAR`, bits for `BIT` and `BIT VARYING` | other types, and expressions whose length the server does not know |
 | `DecimalSize()` | precision and scale of `NUMERIC` | other types |
-| `Nullable()` | whether the table column was declared without `NOT NULL` | expressions, aggregates and derived columns |
+| `Nullable()` | whether the column can be `NULL` | expressions, aggregates and derived columns, and a `NOT NULL` column in a statement with a join or `WITH ROLLUP` |
 
 - `ScanType()` is the type of non-NULL values. To read a column that can be
   `NULL`, scan into a pointer or a `sql.Null*` type.
-- `Nullable()` describes the declaration, not the query. A `NOT NULL` column on
-  the optional side of an outer join reports `false`, although its value there
-  can be `NULL`.
+- The server sends the declaration of a table column, not the nullability of
+  the result. An outer join or `WITH ROLLUP` can return `NULL` for a `NOT NULL`
+  column, so the driver reports that column's nullability as unknown there.
 
 ---
 

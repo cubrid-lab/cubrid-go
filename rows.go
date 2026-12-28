@@ -23,6 +23,7 @@ type rows struct {
 	conn         *conn
 	queryHandle  int
 	columns      []ColumnMetaData
+	query        string // the statement's SQL; see ColumnTypeNullable
 	stmtType     int
 	totalCount   int
 	fetchedCount int

@@ -3,6 +3,7 @@ package cubrid
 import (
 	"database/sql/driver"
 	"reflect"
+	"regexp"
 	"time"
 )
 
@@ -47,17 +48,27 @@ func (r *rows) ColumnTypeLength(i int) (length int64, ok bool) {
 	}
 }
 
-// ColumnTypeNullable reports whether the table column was declared without
-// NOT NULL. It describes the declaration, not the query: the server reports a
-// NOT NULL column as such on the optional side of an outer join too, where
-// its value can be NULL. ok is false for expressions and derived columns,
-// for which the server sends no table and no nullability.
+// mayAddNulls matches SQL whose result can hold NULL in a NOT NULL column: an
+// outer join, written with JOIN or with CUBRID's (+) operator, and GROUP BY ...
+// WITH ROLLUP. It also matches an inner join and such text in a literal or a
+// comment, which only makes the answer "unknown".
+var mayAddNulls = regexp.MustCompile(`(?is)\bjoin\b|\brollup\b|\+(\s|/\*.*?\*/|--[^\n]*\n)*\)`)
+
+// ColumnTypeNullable reports whether the column can hold NULL. The server
+// sends the declaration of the table column, not the nullability of the
+// result: a NOT NULL column is marked as such on the optional side of an outer
+// join too. So "not nullable" is reported only for a statement that cannot add
+// NULLs of its own (see mayAddNulls). ok is false otherwise, and for
+// expressions and derived columns, for which the server sends no table.
 func (r *rows) ColumnTypeNullable(i int) (nullable, ok bool) {
 	col, found := r.column(i)
 	if !found || col.TableName == "" {
 		return false, false
 	}
-	return col.IsNullable, true
+	if col.IsNullable {
+		return true, true
+	}
+	return false, !mayAddNulls.MatchString(r.query)
 }
 
 // ColumnTypePrecisionScale returns the precision and scale of a NUMERIC
