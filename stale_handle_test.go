@@ -210,9 +210,6 @@ func (f *fakeCAS) serve(session int, nc net.Conn) {
 				reply = outTranPacket(selectExecuteBody(f.rowsTotal))
 			} else {
 				reply = outTranPacket(oneRowAffectedBody(StmtUpdate))
-				if strings.HasPrefix(query, "INSERT") && !executeAutoCommits(body) {
-					reply[SizeDataLength] = 1 // IN_TRAN
-				}
 			}
 		case FuncPrepareAndExecute:
 			n := int(binary.BigEndian.Uint32(body[8:12])) // after addInt(arg count)
@@ -220,16 +217,12 @@ func (f *fakeCAS) serve(session int, nc net.Conn) {
 			handles = append(handles, query)
 			f.record(fmt.Sprintf("%s PREPARE_AND_EXECUTE %s", name, query))
 			// After the SQL: addByte(prepare flag), then addByte(autocommit).
-			autoCommit := body[12+n+2*(SizeInt+SizeByte)-1] == 1
 			f.mu.Lock()
-			f.autoCommits = append(f.autoCommits, autoCommit)
+			f.autoCommits = append(f.autoCommits, body[12+n+2*(SizeInt+SizeByte)-1] == 1)
 			f.mu.Unlock()
 			if strings.HasPrefix(query, "INSERT") {
 				reply = outTranPacket(append(noColumnPrepareBody(base+int32(len(handles)), StmtInsert),
 					oneRowAffectedBody(StmtInsert)...))
-				if !autoCommit {
-					reply[SizeDataLength] = 1 // IN_TRAN
-				}
 				if f.dropAfterInsert {
 					_, _ = nc.Write(reply)
 					return
@@ -252,9 +245,6 @@ func (f *fakeCAS) serve(session int, nc net.Conn) {
 				handles[i-1] = fmt.Sprintf("released handle %d", h)
 			}
 			reply = simpleResponsePacket(0)
-		case FuncGetGeneratedKeys:
-			f.record(fmt.Sprintf("%s GET_GENERATED_KEYS %s", name, sqlOf(body)))
-			reply = activePacket(generatedKeysBody(false, 1))
 		case FuncGetDbVersion:
 			f.record(name + " GET_DB_VERSION")
 			w := newPacketWriter()
@@ -302,13 +292,6 @@ func (f *fakeCAS) serve(session int, nc net.Conn) {
 			return
 		}
 	}
-}
-
-// executeAutoCommits returns the autocommit flag of an EXECUTE request. It
-// follows the query handle, the execute flag, two sizes, the empty parameter
-// modes and the fetch flag.
-func executeAutoCommits(body []byte) bool {
-	return body[(SizeInt+SizeInt)+(SizeInt+SizeByte)+2*(SizeInt+SizeInt)+SizeInt+(SizeInt+SizeByte)+SizeInt] == 1
 }
 
 // readRequest reads one framed request and returns its function code and the
@@ -673,10 +656,11 @@ func TestStalePreparedRowsAreNotFetchedOnNewSession(t *testing.T) {
 }
 
 // TestExecDropsInsertHandleWhenLastInsertIDReconnects covers ExecContext when
-// the CAS goes away between the INSERT and the LAST_INSERT_ID() lookup, so
-// fetchLastInsertID reconnects. The INSERT's handle belongs to the earlier
-// session and must be dropped: sending CLOSE_REQ for it on the new session
-// could close a live statement that has the same number there (#43).
+// the CAS goes away between the INSERT and the lookup of its key, so the driver
+// reconnects. The INSERT's handle belongs to the earlier session and must be
+// dropped: sending CLOSE_REQ for it on the new session could close a live
+// statement that has the same number there (#43). The new session does not know
+// the key either, so LastInsertId is an error.
 func TestExecDropsInsertHandleWhenLastInsertIDReconnects(t *testing.T) {
 	f := newFakeCAS(t)
 	f.dropAfterInsert = true
@@ -685,10 +669,13 @@ func TestExecDropsInsertHandleWhenLastInsertIDReconnects(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	c := dc.(*conn)
-	c.rememberInsert(parseInsert("INSERT INTO t (v) VALUES (1)"), false) // read the id with LAST_INSERT_ID()
 
-	if _, err := c.ExecContext(context.Background(), "INSERT INTO t (v) VALUES (1)", nil); err != nil {
+	res, err := c.ExecContext(context.Background(), "INSERT INTO t (v) VALUES (1)", nil)
+	if err != nil {
 		t.Fatalf("ExecContext: %v", err)
+	}
+	if id, err := res.LastInsertId(); !errors.Is(err, errKeySessionLost) {
+		t.Errorf("LastInsertId = %d, %v; want an error", id, err)
 	}
 	if err := c.Close(); err != nil {
 		t.Fatalf("conn Close: %v", err)
@@ -698,15 +685,8 @@ func TestExecDropsInsertHandleWhenLastInsertIDReconnects(t *testing.T) {
 	if got := sessionLog(f.entries(), "s1"); len(got) != 1 || got[0] != "s1 PREPARE_AND_EXECUTE INSERT INTO t (v) VALUES (1)" {
 		t.Fatalf("first session received %q, want only the INSERT", got)
 	}
-	// If the INSERT's handle were sent, it would show up as a second
-	// "s2 CLOSE_REQ SELECT LAST_INSERT_ID()" line: both handles are number 1,
-	// and on the new session number 1 is the LAST_INSERT_ID() query.
 	got := sessionLog(f.entries(), "s2")
-	want := []string{
-		"s2 PREPARE_AND_EXECUTE SELECT LAST_INSERT_ID()",
-		"s2 CLOSE_REQ SELECT LAST_INSERT_ID()",
-		"s2 CON_CLOSE",
-	}
+	want := []string{"s2 CON_CLOSE"}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("new session received %q, want %q", got, want)
 	}

@@ -62,9 +62,9 @@ type conn struct {
 	// statement opens a session at the server's default level, so
 	// checkReconnect sets it again on the new session.
 	txIsolation int32
-	// insertShapes says for the INSERTs seen so far whether the server can
-	// return their generated keys; see insertWithKeysLocked.
-	insertShapes map[string]bool
+	// layouts holds the columns of the tables that INSERTs on this connection
+	// have used; see tableAndLastIDLocked.
+	layouts map[string]*tableLayout
 	// sockMu lets the cancel watcher read socket while the request goroutine,
 	// which holds mu for the whole request, replaces it during a reconnect.
 	// socket is written only with both mu and sockMu held (see setSocket), or
@@ -588,11 +588,7 @@ func (c *conn) closeQueryHandle(qh int, gen uint64) {
 // execSQL runs a complete SQL string via PrepareAndExecute (FC=41).
 // Used internally for one-shot queries (e.g. SELECT LAST_INSERT_ID()).
 func (c *conn) execSQL(sql string) (*PrepareAndExecuteResult, error) {
-	return c.execSQLMode(sql, c.mode())
-}
-
-func (c *conn) execSQLMode(sql string, mode execMode) (*PrepareAndExecuteResult, error) {
-	req := writePrepareAndExecute(sql, mode, c.casInfo)
+	req := WritePrepareAndExecute(sql, c.autoCommit, c.casInfo)
 	resp, err := c.sendAndRecv(req)
 	if err != nil {
 		return nil, err
@@ -696,8 +692,8 @@ func (c *conn) finishCall(qh int, columns []ColumnMetaData, stmtType int, infos 
 }
 
 // roundTripBounded is roundTrip for the requests that the driver adds after a
-// CALL or an INSERT has run. Like the FETCH of rows and like Commit, each is bounded by the DSN readTimeout
-// (when set) as well as by the request's deadline.
+// statement has run. Like the FETCH of rows and like Commit, each is bounded by
+// the DSN readTimeout (when set) as well as by the request's deadline.
 func (c *conn) roundTripBounded(req []byte) ([]byte, error) {
 	if c.readTimeout > 0 {
 		deadline := time.Now().Add(c.readTimeout)
@@ -723,10 +719,10 @@ func (c *conn) closeCallHandle(qh int) {
 	}
 }
 
-// afterRunError is a failure that follows an executed CALL or INSERT. ctxErrOr
-// keeps it when the request's context has ended, because the caller must learn
-// that the statement ran. It never matches driver.ErrBadConn, on which
-// database/sql would run the statement again.
+// afterRunError is a failure that follows an executed statement. ctxErrOr keeps
+// it when the request's context has ended, because the caller must learn that
+// the statement ran. It never matches driver.ErrBadConn, on which database/sql
+// would run the statement again.
 type afterRunError struct {
 	msg   string
 	cause error
@@ -748,39 +744,16 @@ func (c *conn) afterCallErr(step string, err error) error {
 }
 
 // afterRunErr is the error for a step that failed after a statement had run.
-// what says what became of the statement.
-func (c *conn) afterRunErr(what, step string, err error) error {
+// ran says which.
+func (c *conn) afterRunErr(ran, step string, err error) error {
 	if ctxErr := c.requestErr(); ctxErr != nil {
-		return &afterRunError{fmt.Sprintf("cubrid: %s %s was interrupted: %v (%v)", what, step, ctxErr, err), ctxErr}
+		return &afterRunError{fmt.Sprintf("cubrid: %s %s was interrupted: %v (%v)", ran, step, ctxErr, err), ctxErr}
 	}
 	if errors.Is(err, driver.ErrBadConn) {
 		err = &OperationalError{CubridError{Code: -1,
 			Message: "connection lost after the statement ran, while " + step + "; execution outcome unknown and unsafe to retry"}}
 	}
-	return &afterRunError{fmt.Sprintf("cubrid: %s %s failed: %v", what, step, err), err}
-}
-
-// fetchLastInsertID retrieves the last auto-generated ID of the session via
-// SQL. It must run on the same CAS session as the INSERT; see checkReconnect.
-// It returns an error only when the lookup fails (for example when the
-// request's context ends during it); the INSERT has then already run.
-func (c *conn) fetchLastInsertID(mode execMode) (int64, error) {
-	res, err := c.execSQLMode("SELECT LAST_INSERT_ID()", mode)
-	if err != nil {
-		if ctxErr := c.requestErr(); ctxErr != nil {
-			return 0, fmt.Errorf("cubrid: LAST_INSERT_ID lookup interrupted after the statement ran: %w (%v)", ctxErr, err)
-		}
-		return 0, fmt.Errorf("cubrid: LAST_INSERT_ID lookup failed after the statement ran: %w", err)
-	}
-	// FC=41 allocates a server-side query handle; close it immediately
-	// to avoid exhausting the CAS query-entry pool (default limit: 100).
-	if res.QueryHandle > 0 {
-		defer c.closeQueryHandle(res.QueryHandle, c.generation)
-	}
-	if len(res.Rows) == 0 || len(res.Rows[0]) == 0 {
-		return 0, nil
-	}
-	return insertID(res.Rows[0][0])
+	return &afterRunError{fmt.Sprintf("cubrid: %s %s failed: %v", ran, step, err), err}
 }
 
 // ─── driver.Conn ──────────────────────────────────────────────────────────────
@@ -1121,13 +1094,19 @@ func (c *conn) ExecContext(ctx context.Context, query string, args []driver.Name
 		return c.execBoundLocked(ctx, query, values)
 	}
 
-	return c.execResultLocked(ctx, parseInsert(query), func(mode execMode) (executed, error) {
-		res, err := c.execSQLMode(query, mode)
-		if err != nil {
-			return executed{}, err
-		}
-		return executed{res.QueryHandle, c.generation, true, res.StatementType, res.ResultInfos}, nil
-	})
+	res, err := c.execSQL(query)
+	if err != nil {
+		return nil, ctxErrOr(ctx, err)
+	}
+	// The reply has arrived, so the request completed: return its result
+	// even if ctx ended meanwhile. Only a request whose reply was still
+	// outstanding returns ctx's error (above).
+	gen := c.generation
+	result, err := c.execResultLocked(gen, query, nil, res.StatementType, res.ResultInfos)
+	if res.QueryHandle > 0 && err == nil {
+		c.closeQueryHandle(res.QueryHandle, gen)
+	}
+	return result, err
 }
 
 // ServerVersion returns the CUBRID engine version string.

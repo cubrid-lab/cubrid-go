@@ -14,7 +14,6 @@ const (
 	FuncExecuteBatch      = 20
 	FuncConClose          = 31
 	FuncCheckCas          = 32
-	FuncGetGeneratedKeys  = 34
 	FuncGetLastInsertId   = 40
 	FuncPrepareAndExecute = 41
 )
@@ -69,9 +68,6 @@ const (
 const (
 	ExecuteNormal   = 0x00
 	ExecuteQueryAll = 0x02
-	// ExecuteReturnGeneratedKeys makes the CAS keep the AUTO_INCREMENT values
-	// of an INSERT for GET_GENERATED_KEYS.
-	ExecuteReturnGeneratedKeys = 0x40
 )
 
 // Statement types (pycubrid CUBRIDStatementType)

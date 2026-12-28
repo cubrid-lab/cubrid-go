@@ -1,21 +1,24 @@
 package cubrid
 
 import (
-	"context"
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
 
-// This file runs INSERT and REPLACE and fills Result.LastInsertId.
+// This file fills Result.LastInsertId after an INSERT or REPLACE.
 //
-// LAST_INSERT_ID() belongs to the session and is not reset by an INSERT that
-// generates no id, so reading it afterwards can return the id of an earlier
-// statement. GET_GENERATED_KEYS (FC=34) answers for one execution instead, but
-// only while its transaction is open. With autocommit on, the driver therefore
-// executes the INSERT with autocommit off, asks for the keys, and commits.
+// LAST_INSERT_ID() belongs to the session, and an INSERT that generates no key
+// leaves the id of an earlier one there. So after an INSERT the driver reads
+// the id together with the columns of the table, and decides from the statement
+// whether the id can be its own. All of this happens after the INSERT and never
+// changes how the INSERT runs. The CAS could return the keys itself
+// (GET_GENERATED_KEYS), but only for an INSERT that is executed in another way:
+// it fails on a table with an INSERT trigger, and an INSERT with autocommit on
+// would have to be committed by the driver.
 
 // insertKind says how an INSERT or REPLACE gets its rows.
 type insertKind uint8
@@ -23,48 +26,42 @@ type insertKind uint8
 const (
 	// notInsert is a text that the scan does not recognize as one INSERT.
 	notInsert insertKind = iota
-	// insertValues lists its rows: VALUES, SET or DEFAULT.
+	// insertValues lists its rows: VALUES (...), (...).
 	insertValues
+	// insertSet has one row, given as SET column = value, ...
+	insertSet
+	// insertDefault has one row of default values.
+	insertDefault
 	// insertSelect takes its rows from a query.
 	insertSelect
 	// insertBatch is a text with more statements after the INSERT.
 	insertBatch
 )
 
-// insertText is what the driver needs to know about an INSERT before it sends
-// it. It decides only whether the driver asks for the generated keys, never
-// what is executed: the text goes to the server unchanged.
+// insertText is what the driver reads from the text of an INSERT.
 type insertText struct {
 	kind insertKind
-	// shape is the text up to the list of rows, with a note of an ON DUPLICATE
-	// KEY UPDATE clause. Whether the server can return the generated keys
-	// depends on these parts and not on the values.
-	shape string
+	// table is the name of the table as the statement writes it, or "" if the
+	// scan does not recognize it.
+	table string
+	// remote says that the table belongs to another server (table@server).
+	remote bool
+	// columns is the column list, or nil if the statement has none.
+	columns []string
+	// upsert says that the statement has ON DUPLICATE KEY UPDATE.
+	upsert bool
+	// values stands before the first value.
+	values sqlScanner
 }
 
 var (
-	errNoKeyInsertSelect = errors.New("cubrid: LastInsertId is not available for INSERT ... SELECT: " +
-		"the server would return one key for each inserted row")
+	errNoKeyInsertSelect = errors.New("cubrid: LastInsertId is not available: the AUTO_INCREMENT column " +
+		"or the rows to update come from a query, so the driver cannot tell whether a key was generated")
 	errNoKeyBatch = errors.New("cubrid: LastInsertId is not available when the text holds more than one statement")
 	errNoKeyText  = errors.New("cubrid: LastInsertId is not available for this statement: " +
-		"the driver could not tell that it lists its rows")
-	errRowsUnknown = errors.New("cubrid: the server did not report how many rows the INSERT affected")
-	errNoKeyEnded  = errors.New("cubrid: LastInsertId is not available: " +
-		"the transaction of the INSERT ended before its key could be read")
+		"the driver could not read it as an INSERT")
+	errKeySessionLost = errors.New("the connection was lost before the key was read")
 )
-
-// noKeyErr is what LastInsertId returns for an INSERT whose keys the driver
-// does not ask for.
-func (k insertKind) noKeyErr() error {
-	switch k {
-	case insertSelect:
-		return errNoKeyInsertSelect
-	case insertBatch:
-		return errNoKeyBatch
-	default:
-		return errNoKeyText
-	}
-}
 
 // parseInsert scans sql for an INSERT or REPLACE.
 func parseInsert(sql string) insertText {
@@ -74,12 +71,12 @@ func parseInsert(sql string) insertText {
 		return insertText{}
 	}
 	var out insertText
+	tok = out.parseTable(&s)
 	depth := 0
-	for tok = s.next(); tok.kind != tokenEnd; tok = s.next() {
+	for ; tok.kind != tokenEnd; tok = s.next() {
 		switch {
 		case tok.kind == '(':
-			depth++
-			if depth == 1 && out.kind == notInsert {
+			if depth == 0 && out.kind == notInsert {
 				// A column list, or a query in parentheses.
 				after := s
 				first := after.next()
@@ -88,8 +85,12 @@ func parseInsert(sql string) insertText {
 				}
 				if first.is("SELECT") || first.is("WITH") {
 					out.kind = insertSelect
+				} else if out.columns == nil {
+					out.columns = s.columnList()
+					continue
 				}
 			}
+			depth++
 		case tok.kind == ')':
 			depth--
 		case depth > 0:
@@ -98,17 +99,112 @@ func parseInsert(sql string) insertText {
 				out.kind = insertBatch
 			}
 			return out
-		case out.kind == insertValues && tok.is("DUPLICATE"):
-			out.shape += " ON DUPLICATE"
 		case out.kind != notInsert:
-		case tok.is("VALUES"), tok.is("VALUE"), tok.is("SET"), tok.is("DEFAULT"):
-			out.kind = insertValues
-			out.shape = strings.TrimSpace(sql[:s.pos-len(tok.text)])
+			out.upsert = out.upsert || tok.is("DUPLICATE")
+		case tok.is("VALUES"), tok.is("VALUE"):
+			out.kind, out.values = insertValues, s
+		case tok.is("SET"):
+			out.kind, out.values = insertSet, s
+		case tok.is("DEFAULT"):
+			out.kind = insertDefault
 		case tok.is("SELECT"), tok.is("WITH"):
 			out.kind = insertSelect
+		case tok.kind != '@' && !out.remote:
+			out.table = "" // not a syntax that the scan knows
 		}
 	}
 	return out
+}
+
+// parseTable reads the name of the table: [INTO] [ONLY] [owner.]name[@server].
+// It returns the first token after the name.
+func (t *insertText) parseTable(s *sqlScanner) sqlToken {
+	tok := s.next()
+	for tok.is("INTO") || tok.is("ONLY") {
+		tok = s.next()
+	}
+	start := tok.pos
+	for tok.kind == tokenWord || tok.kind == tokenQuoted {
+		end := s.pos
+		if tok = s.next(); tok.kind != '.' {
+			t.table = s.sql[start:end]
+			t.remote = tok.kind == '@'
+			break
+		}
+		tok = s.next()
+	}
+	return tok
+}
+
+// generatesKey reports whether the statement, which affected rows of a table
+// with this layout, made the server generate a key. args are the values of its
+// parameters.
+//
+// A value that is an expression counts as a value of the caller. An upsert of
+// several rows that updated some of them counts as one without a key: the id of
+// the session can then be one that was generated for a row that was updated.
+func (t insertText) generatesKey(layout *tableLayout, args []driver.Value, affected int64) (bool, error) {
+	if !slices.Contains(layout.auto, true) {
+		return false, nil
+	}
+	columns := t.columns
+	if columns == nil && t.kind != insertSet {
+		columns = layout.columns
+	}
+	// omitted says that the server generates a key for each row, because the
+	// statement does not name an AUTO_INCREMENT column.
+	omitted := t.kind == insertDefault
+	for i, auto := range layout.auto {
+		if auto && t.kind != insertSet && !containsFold(columns, layout.columns[i]) {
+			omitted = true
+		}
+	}
+
+	rows, generated := int64(0), omitted
+	switch t.kind {
+	case insertDefault:
+		rows = 1
+	case insertSelect:
+		if t.upsert || !omitted {
+			return false, errNoKeyInsertSelect
+		}
+		return true, nil
+	case insertSet:
+		rows = 1
+		s, params := t.values, 0
+		var named []string
+		for end := byte(','); end == ','; {
+			column := s.next().text
+			s.next() // =
+			var null bool
+			null, end = s.value(args, &params)
+			if !null {
+				named = append(named, column)
+			}
+		}
+		for i, auto := range layout.auto {
+			generated = generated || auto && !containsFold(named, layout.columns[i])
+		}
+	default:
+		s, params := t.values, 0
+		for s.next().kind == '(' {
+			rows++
+			for i, end := 0, byte(','); end == ','; i++ {
+				var null bool
+				null, end = s.value(args, &params)
+				generated = generated || null && i < len(columns) && layout.isAuto(columns[i])
+			}
+			if s.next().kind != ',' {
+				break
+			}
+		}
+	}
+	// An upsert counts an inserted row as 1 and an updated row as 2.
+	return generated && (!t.upsert || affected == rows), nil
+}
+
+func containsFold(names []string, name string) bool {
+	return slices.ContainsFunc(names, func(s string) bool { return strings.EqualFold(s, name) })
 }
 
 // Token kinds of sqlScanner; any other kind is the punctuation byte itself.
@@ -120,7 +216,8 @@ const (
 
 type sqlToken struct {
 	kind byte
-	text string // of a word
+	pos  int    // where it starts
+	text string // of a word, or what the quotes hold
 }
 
 func (t sqlToken) is(keyword string) bool {
@@ -136,7 +233,7 @@ type sqlScanner struct {
 
 func (s *sqlScanner) next() sqlToken {
 	for s.pos < len(s.sql) {
-		rest := s.sql[s.pos:]
+		start, rest := s.pos, s.sql[s.pos:]
 		switch ch := rest[0]; {
 		case ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f' || ch == '\v' || ch == 0:
 			s.pos++
@@ -146,20 +243,20 @@ func (s *sqlScanner) next() sqlToken {
 			s.pos += 2
 			s.skipPast(rest[2:], "*/")
 		case ch == '\'' || ch == '"' || ch == '`' || ch == '[':
-			return s.quoted(ch)
+			return sqlToken{tokenQuoted, start, s.quoted(ch)}
 		case isWordByte(ch):
 			end := 1
 			for end < len(rest) && isWordByte(rest[end]) {
 				end++
 			}
 			s.pos += end
-			return sqlToken{tokenWord, rest[:end]}
+			return sqlToken{tokenWord, start, rest[:end]}
 		default:
 			s.pos++
-			return sqlToken{kind: ch}
+			return sqlToken{kind: ch, pos: start}
 		}
 	}
-	return sqlToken{}
+	return sqlToken{pos: s.pos}
 }
 
 func (s *sqlScanner) skipPast(rest, end string) {
@@ -170,22 +267,60 @@ func (s *sqlScanner) skipPast(rest, end string) {
 	}
 }
 
-// quoted reads a token that starts with the quote ch. A doubled closing quote
-// stands for itself.
-func (s *sqlScanner) quoted(ch byte) sqlToken {
+// quoted reads a token that starts with the quote ch and returns what the
+// quotes hold. A doubled closing quote stands for itself.
+func (s *sqlScanner) quoted(ch byte) string {
 	if ch == '[' {
 		ch = ']'
 	}
-	for s.pos++; s.pos < len(s.sql); s.pos++ {
+	s.pos++
+	start, end := s.pos, len(s.sql)
+	for ; s.pos < len(s.sql); s.pos++ {
 		if s.sql[s.pos] != ch {
 			continue
 		}
 		s.pos++
 		if ch == ']' || s.pos == len(s.sql) || s.sql[s.pos] != ch {
+			end = s.pos - 1
 			break
 		}
 	}
-	return sqlToken{kind: tokenQuoted}
+	return strings.ReplaceAll(s.sql[start:end], string([]byte{ch, ch}), string([]byte{ch}))
+}
+
+// columnList reads a list of names up to its closing parenthesis.
+func (s *sqlScanner) columnList() []string {
+	names := []string{}
+	for tok := s.next(); tok.kind != ')' && tok.kind != tokenEnd; tok = s.next() {
+		if tok.kind == tokenWord || tok.kind == tokenQuoted {
+			names = append(names, tok.text)
+		}
+	}
+	return names
+}
+
+// value reads one value of a list and the token after it, whose kind it
+// returns. null says that the value is NULL, DEFAULT, or a parameter that is
+// NULL, for each of which an AUTO_INCREMENT column gets a generated key. params
+// counts the parameters read so far.
+func (s *sqlScanner) value(args []driver.Value, params *int) (null bool, end byte) {
+	depth := 0
+	for first := true; ; first = false {
+		tok := s.next()
+		switch {
+		case tok.kind == tokenEnd, depth == 0 && (tok.kind == ',' || tok.kind == ')' || tok.kind == ';' || tok.is("ON")):
+			return null, tok.kind
+		case tok.kind == '(':
+			depth++
+		case tok.kind == ')':
+			depth--
+		}
+		null = first && (tok.is("NULL") || tok.is("DEFAULT"))
+		if tok.kind == '?' {
+			null = first && *params < len(args) && args[*params] == nil
+			*params++
+		}
+	}
 }
 
 func isWordByte(ch byte) bool {
@@ -193,301 +328,183 @@ func isWordByte(ch byte) bool {
 		ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z'
 }
 
-// execMode is how one execution is sent.
-type execMode struct {
-	autoCommit bool
-	// returnKeys makes the server keep the generated keys for
-	// GET_GENERATED_KEYS.
-	returnKeys bool
-}
-
-func (m execMode) executeFlag() byte {
-	if m.returnKeys {
-		return ExecuteReturnGeneratedKeys
-	}
-	return 0
-}
-
-// mode is how the connection executes everything but an INSERT whose keys it
-// asks for.
-func (c *conn) mode() execMode { return execMode{autoCommit: c.autoCommit} }
-
-// executed is a successful execution of an INSERT.
-type executed struct {
-	handle     int
-	generation uint64
-	// ownsHandle says that the handle was opened for this execution alone.
-	ownsHandle bool
-	stmtType   int
-	infos      []ResultInfo
-}
-
-// release closes the handle of an execution that opened one.
-func (e executed) release(c *conn) {
-	if e.ownsHandle && e.handle > 0 {
-		c.closeQueryHandle(e.handle, e.generation)
-	}
-}
-
-func rowsAffected(infos []ResultInfo) int64 {
-	var affected int64
+// execResultLocked is the Result of an Exec that ran on session, a value of
+// c.generation, and whose reply has arrived. A failed lookup of the generated
+// key is an error of Result.LastInsertId, not of Exec, because the statement
+// ran. If execResultLocked fails, it has retired the connection. The caller
+// holds c.mu.
+func (c *conn) execResultLocked(session uint64, sql string, args []driver.Value, stmtType int, infos []ResultInfo) (driver.Result, error) {
+	res := &result{}
 	for _, info := range infos {
-		affected += int64(info.ResultCount)
-	}
-	return affected
-}
-
-// execResultLocked runs a statement with run and returns its Result. text
-// describes the statement. The caller holds c.mu.
-func (c *conn) execResultLocked(ctx context.Context, text insertText, run func(execMode) (executed, error)) (driver.Result, error) {
-	if text.kind == insertValues {
-		if returnsKeys, known := c.insertShapes[text.shape]; returnsKeys || !known {
-			res, done, err := c.insertWithKeysLocked(text, returnsKeys, run)
-			if err != nil {
-				return nil, ctxErrOr(ctx, err)
-			}
-			if done {
-				return res, nil
-			}
+		res.rowsAffected += int64(info.ResultCount)
+		switch info.StmtType {
+		case StmtAlterClass, StmtCreateClass, StmtDropClass, StmtRenameClass:
+			c.layouts = nil
 		}
 	}
-	done, err := run(c.mode())
-	if err != nil {
-		return nil, ctxErrOr(ctx, err)
+	if stmtType == StmtInsert {
+		res.lastInsertID, res.lastInsertIDErr = c.lastInsertIDLocked(session, parseInsert(sql), args, res.rowsAffected)
 	}
-	// The reply has arrived, so the request completed: return its result
-	// even if ctx ended meanwhile. Only a request whose reply was still
-	// outstanding returns ctx's error (above).
-	res := &result{rowsAffected: rowsAffected(done.infos)}
-	if done.stmtType == StmtInsert {
-		if text.kind == insertValues {
-			res.lastInsertID, res.lastInsertIDErr = c.fetchLastInsertID(c.mode())
-		} else {
-			res.lastInsertIDErr = text.kind.noKeyErr()
-		}
-	}
-	done.release(c)
 	return res, nil
 }
 
-// insertWithKeysLocked runs an INSERT that lists its rows and reads its first
-// generated key, in one transaction that it commits if autocommit is on.
-//
-// done is false, with a nil error, if the server cannot return the keys of this
-// INSERT. The driver has undone it then, and the caller runs it without asking
-// and reads LAST_INSERT_ID(). That is so for a table with an INSERT trigger,
-// for which CUBRID inserts row by row in the CAS. Asking for the keys there
-// makes the INSERT fail for a table with reusable OIDs, the default since 11.0,
-// and for a trigger that deletes the row; otherwise the row count is wrong.
-//
-// The answer is remembered for the connection, because every attempt uses up a
-// generated value and runs the trigger once more. For such a table LastInsertId
-// can still be the id of an earlier INSERT if this one generates none. known says that an INSERT of
-// this shape has returned its keys before.
-func (c *conn) insertWithKeysLocked(text insertText, known bool, run func(execMode) (executed, error)) (_ *result, done bool, _ error) {
-	canUndo := c.autoCommit
-	if !c.autoCommit && !known {
-		// In some cases the server leaves the row behind when it fails the
-		// INSERT, so the first one of its shape needs a savepoint.
-		if err := c.execUtilityLocked("SAVEPOINT " + insertSavepoint); c.refusedByServer(err) {
-			return nil, false, nil
-		} else if err != nil {
-			return nil, false, err
-		}
-		canUndo = true
-	}
-
-	ins, err := run(execMode{returnKeys: true})
-	if err != nil {
-		switch {
-		case !c.refusedByServer(err): // not sent, or the connection is retired
-		case !isKeyRefusal(err):
-			if c.autoCommit {
-				_ = c.undoInsertLocked() // if it fails, the connection is retired
-			}
-		case canUndo:
-			c.rememberInsert(text, false)
-			return nil, false, c.undoInsertLocked()
-		default:
-			c.rememberInsert(text, false)
-			err = &afterRunError{"cubrid: the server can no longer return the generated keys of this INSERT, " +
-				"for example because a trigger was added to the table; roll back the transaction and run it again: " + err.Error(), err}
-		}
-		return nil, false, err
-	}
-
-	res := &result{rowsAffected: rowsAffected(ins.infos)}
+// lastInsertIDLocked returns the first key that ins has generated, or 0 if it
+// has generated none. If the driver cannot read the columns of the table, or
+// the table is a view, it returns the last id of the session, which can be the
+// id of an earlier INSERT. The INSERT has run, on session.
+func (c *conn) lastInsertIDLocked(session uint64, ins insertText, args []driver.Value, affected int64) (int64, error) {
 	switch {
-	case c.casInfo[0] == casInfoStatusOutTran:
-		res.lastInsertIDErr = errNoKeyEnded
-		ins.release(c)
-		return res, true, nil
-	case len(ins.infos) > 1:
-		res.lastInsertIDErr = errNoKeyBatch
-	default:
-		keys, err := c.generatedKeysLocked(ins.handle)
-		switch {
-		case err == nil && !keys.fromCAS:
-			c.rememberInsert(text, true)
-			res.lastInsertID, res.lastInsertIDErr = insertID(keys.value)
-		case errors.Is(err, errKeysUnreadable):
-			// The INSERT did generate a key, so LAST_INSERT_ID() is not stale.
-			c.rememberInsert(text, true)
-			res.lastInsertID, res.lastInsertIDErr = c.fetchLastInsertID(execMode{})
-			if c.closed && c.autoCommit {
-				return nil, false, c.afterRunErr(insertNotCommitted, "reading its generated key", res.lastInsertIDErr)
+	case ins.kind == notInsert:
+		return 0, errNoKeyText
+	case ins.kind == insertBatch:
+		return 0, errNoKeyBatch
+	case affected == 0, ins.remote: // another server generates the key of a remote row
+		return 0, nil
+	}
+	layout, id, err := c.tableAndLastIDLocked(session, ins.table)
+	if err != nil {
+		if errors.Is(err, driver.ErrBadConn) { // must not make a caller run the INSERT again
+			err = errKeySessionLost
+		}
+		return 0, c.afterRunErr("the INSERT ran, but", "reading its generated key", err)
+	}
+	if layout != nil {
+		if generated, err := ins.generatesKey(layout, args, affected); !generated {
+			return 0, err
+		}
+	}
+	return insertID(id)
+}
+
+// tableLayout says which columns a table has and which are AUTO_INCREMENT.
+type tableLayout struct {
+	columns []string
+	auto    []bool
+}
+
+func (l *tableLayout) isAuto(column string) bool {
+	for i, name := range l.columns {
+		if strings.EqualFold(name, column) {
+			return l.auto[i]
+		}
+	}
+	return false
+}
+
+// maxTableLayouts bounds conn.layouts on a connection that inserts into ever
+// new tables.
+const maxTableLayouts = 1000
+
+// tableAndLastIDLocked returns the last id of the session and the layout of
+// table, or a nil layout if the driver cannot tell which columns of the table
+// are AUTO_INCREMENT.
+//
+// Reading the layout is a request of its own, so it is kept for the connection.
+// The query for the id also returns the columns that the table has now: if they
+// differ, another session has changed the table, and the layout is read again.
+// A change that keeps all column names, such as ALTER TABLE ... MODIFY on
+// another connection, is not noticed.
+func (c *conn) tableAndLastIDLocked(session uint64, table string) (layout *tableLayout, id interface{}, err error) {
+	for attempt := 0; attempt < 2 && table != ""; attempt++ {
+		known := false
+		if layout, known = c.layouts[table]; !known {
+			if layout, err = c.readLayoutLocked(session, table); err != nil {
+				return nil, nil, err
 			}
-		case c.closed && c.autoCommit:
-			// The transaction ends with the connection.
-			return nil, false, c.afterRunErr(insertNotCommitted, "reading its generated key", err)
-		case c.closed:
-			res.lastInsertIDErr = c.afterRunErr(insertRan, "reading its generated key", err)
-		case canUndo:
-			c.rememberInsert(text, false)
-			err := c.undoInsertLocked()
-			ins.release(c)
-			return nil, false, err
-		default:
-			c.rememberInsert(text, false)
-			res.lastInsertID, res.lastInsertIDErr = c.fetchLastInsertID(execMode{})
-			if err == nil {
-				res.rowsAffectedErr = errRowsUnknown
+			if c.layouts == nil || len(c.layouts) >= maxTableLayouts {
+				c.layouts = make(map[string]*tableLayout)
 			}
+			// A copy, because the name is a part of the text, which can be large.
+			c.layouts[strings.Clone(table)] = layout
 		}
-	}
-	if c.autoCommit {
-		if err := c.commitInsertLocked(); err != nil {
-			return nil, false, err
+		if layout == nil {
+			break
 		}
-	}
-	ins.release(c)
-	return res, true, nil
-}
-
-// maxInsertShapes bounds insertShapes on a connection that runs ever new
-// INSERTs.
-const maxInsertShapes = 1000
-
-func (c *conn) rememberInsert(text insertText, returnsKeys bool) {
-	if c.insertShapes == nil || len(c.insertShapes) >= maxInsertShapes {
-		c.insertShapes = make(map[string]bool)
-	}
-	// A copy, because the shape is a part of the text, which can be large.
-	c.insertShapes[strings.Clone(text.shape)] = returnsKeys
-}
-
-// insertSavepoint is the savepoint to which an INSERT is undone in an explicit
-// transaction.
-const insertSavepoint = "cubrid_go_insert"
-
-// undoInsertLocked undoes the INSERT that insertWithKeysLocked has just run: it
-// rolls back to the savepoint in an explicit transaction, and rolls back the
-// transaction that the driver itself opened if autocommit is on. If that
-// fails, it retires the connection, which makes the server roll back.
-func (c *conn) undoInsertLocked() error {
-	if c.closed || c.casInfo[0] == casInfoStatusOutTran {
-		return nil
-	}
-	var err error
-	if c.autoCommit {
-		var resp []byte
-		if resp, err = c.roundTripBounded(WriteEndTran(TxRollback, c.casInfo)); err == nil {
-			err = ParseSimpleResponse(resp)
+		// The table is read in a subquery, because joined directly it would be
+		// scanned.
+		res, err := c.lookupLocked(session, "SELECT LAST_INSERT_ID(), t.* FROM db_root r LEFT JOIN (SELECT * FROM "+
+			table+" WHERE 1 = 0) t ON 1 = 1")
+		if err != nil && !isCompileError(err) {
+			return nil, nil, err
 		}
-	} else {
-		err = c.execUtilityLocked("ROLLBACK TO SAVEPOINT " + insertSavepoint)
-	}
-	if err != nil {
-		c.retireTransport()
-		return c.afterRunErr(insertNotCommitted, "undoing it, to run it again without asking for its key,", err)
-	}
-	return nil
-}
-
-// execUtilityLocked runs a statement without a result.
-func (c *conn) execUtilityLocked(sql string) error {
-	res, err := c.execSQL(sql)
-	if err != nil {
-		return err
-	}
-	c.closeQueryHandle(res.QueryHandle, c.generation)
-	return nil
-}
-
-// What afterRunErr says about an INSERT.
-const (
-	insertRan = "the INSERT ran, but"
-	// insertNotCommitted is for a transaction that the driver knows was not
-	// committed: the server rolls it back when the connection closes.
-	insertNotCommitted = "the INSERT was not committed:"
-)
-
-// refusedByServer reports whether err is an error reply that leaves the
-// connection usable, as opposed to a request that was not sent or whose reply
-// was lost.
-func (c *conn) refusedByServer(err error) bool {
-	var ce *CubridError
-	return !c.closed && errors.As(err, &ce) && ce.Indicator != 0
-}
-
-// errReferenceToReusableOID is the database server error
-// ER_REFERENCE_TO_NON_REFERABLE_INSTANCE.
-const errReferenceToReusableOID = -983
-
-// isKeyRefusal reports whether the server failed an INSERT only because it was
-// asked to return the generated keys; see insertWithKeysLocked. The CAS code is
-// what a trigger that deletes the row leads to; it also stands for a plan that
-// is no longer valid.
-func isKeyRefusal(err error) bool {
-	var ce *CubridError
-	if !errors.As(err, &ce) {
-		return false
-	}
-	if ce.Indicator == dbmsErrorIndicator {
-		return ce.Code == errReferenceToReusableOID
-	}
-	return ce.Indicator == casErrorIndicator && (ce.Code == casErStmtPooling || ce.Code == casErStmtPoolingLegacy)
-}
-
-// commitInsertLocked commits an INSERT that ran with autocommit off on a
-// connection whose autocommit is on. A refused commit returns the server's
-// error unchanged, as the INSERT itself did when the server committed it.
-func (c *conn) commitInsertLocked() error {
-	resp, err := c.roundTripBounded(WriteEndTran(TxCommit, c.casInfo))
-	if errors.Is(err, driver.ErrBadConn) { // nothing was sent
-		return c.afterRunErr(insertNotCommitted, "sending COMMIT", err)
-	}
-	if err != nil {
-		return c.afterRunErr(insertRan, "committing it", err)
-	}
-	if err := ParseSimpleResponse(resp); err != nil {
-		// The session may still hold the open transaction.
-		c.retireTransport()
-		if errors.Is(err, errMalformedReply) {
-			return c.afterRunErr(insertRan, "committing it", fmt.Errorf("%w; execution outcome unknown and unsafe to retry", err))
+		if err == nil && len(res.Rows) == 1 && len(res.Columns) > 0 && slices.EqualFunc(res.Columns[1:], layout.columns,
+			func(m ColumnMetaData, name string) bool { return m.Name == name }) {
+			return layout, res.Rows[0][0], nil
 		}
-		return err
+		delete(c.layouts, table)
 	}
-	return nil
+	res, err := c.lookupLocked(session, "SELECT LAST_INSERT_ID()")
+	if err != nil || len(res.Rows) == 0 || len(res.Rows[0]) == 0 {
+		return nil, nil, err
+	}
+	return nil, res.Rows[0][0], nil
 }
 
-// generatedKeysLocked asks for the keys that the execution of handle generated
-// (GET_GENERATED_KEYS, FC=34). A lost or malformed reply retires the
-// connection.
-func (c *conn) generatedKeysLocked(handle int) (*generatedKeys, error) {
-	resp, err := c.roundTripBounded(writeGetGeneratedKeys(handle, c.casInfo))
+// readLayoutLocked reads the layout of table. It returns nil, without an error,
+// if the server does not show the columns to this user, or if table is a view:
+// the server does not say that a column of a view is AUTO_INCREMENT.
+func (c *conn) readLayoutLocked(session uint64, table string) (*tableLayout, error) {
+	res, err := c.lookupLocked(session, "SELECT * FROM "+table+" WHERE 1 = 0")
+	if isCompileError(err) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	keys, err := parseGeneratedKeys(resp)
+	layout := &tableLayout{}
+	for _, column := range res.Columns {
+		layout.columns = append(layout.columns, column.Name)
+		layout.auto = append(layout.auto, column.IsAutoIncrement)
+	}
+	if len(layout.columns) == 0 || slices.Contains(layout.auto, true) {
+		return layout, nil
+	}
+	name := res.Columns[0].TableName // since 11.2 with the owner
+	name = strings.ReplaceAll(name[strings.LastIndexByte(name, '.')+1:], "'", "''")
+	res, err = c.lookupLocked(session, "SELECT class_name FROM db_class WHERE class_type = 'VCLASS' AND class_name = '"+name+"'")
+	if isCompileError(err) || err == nil && len(res.Rows) > 0 {
+		return nil, nil
+	}
+	return layout, err
+}
+
+// lookupLocked runs a query of the driver itself on session, on which the
+// INSERT ran. If that session is gone, it sends nothing and returns an error: a
+// new session does not know the id.
+func (c *conn) lookupLocked(session uint64, sql string) (*PrepareAndExecuteResult, error) {
+	resp, err := c.sendAndRecvHandle(session, WritePrepareAndExecute(sql, c.autoCommit, c.casInfo))
+	if errors.Is(err, errStaleHandle) {
+		return nil, errKeySessionLost
+	}
+	if err != nil {
+		return nil, err
+	}
+	res, err := ParsePrepareAndExecute(resp, c.protoVer)
 	if err != nil {
 		return nil, c.replyErr(err)
 	}
-	return keys, nil
+	// FC=41 allocates a server-side query handle; close it immediately to
+	// avoid exhausting the CAS query-entry pool (default limit: 100).
+	if res.QueryHandle > 0 {
+		c.closeQueryHandle(res.QueryHandle, session)
+	}
+	return res, nil
+}
+
+// Errors with which the server refuses a statement when it compiles it, for
+// example because the table does not exist or the user may not read it.
+const (
+	errSyntax   = -493
+	errSemantic = -494
+)
+
+func isCompileError(err error) bool {
+	var ce *CubridError
+	return errors.As(err, &ce) && ce.Indicator == dbmsErrorIndicator && (ce.Code == errSyntax || ce.Code == errSemantic)
 }
 
 // insertID converts an AUTO_INCREMENT value to what LastInsertId returns. A
-// nil value, for a statement that generated none, is 0.
+// nil value is 0.
 func insertID(value interface{}) (int64, error) {
 	switch v := value.(type) {
 	case nil:

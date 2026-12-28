@@ -296,7 +296,7 @@ id, _ := result.LastInsertId()
 - the statement gives the column a value of its own, or
 - `ON DUPLICATE KEY UPDATE` updated a row instead of inserting one.
 
-Earlier releases returned the id of an earlier `INSERT` in these cases. For `INSERT ... SELECT` and for a text with several statements `LastInsertId()` returns an error. See [LastInsertId](API_REFERENCE.md#lastinsertid).
+Earlier releases returned the id of an earlier `INSERT` in these cases. For a text with several statements, and for an `INSERT ... SELECT` that fills the `AUTO_INCREMENT` column, `LastInsertId()` returns an error. The full list, and the cases that the driver cannot tell apart, are in [LastInsertId](API_REFERENCE.md#lastinsertid).
 
 ### Numeric precision loss
 

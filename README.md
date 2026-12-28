@@ -365,7 +365,7 @@ flowchart TD
     R --> C5[types.go\nFormatValue Go to CUBRID type conversion]
     R --> C6[conn.go\nTCP connection + two-step broker handshake]
     R --> C7[stmt.go\ndatabase/sql Stmt PrepareAndExecute FC=41]
-    R --> C11[insert.go\nINSERT execution and LastInsertId]
+    R --> C11[insert.go\nLastInsertId and Exec results]
     R --> C8[rows.go\ndatabase/sql Rows lazy server-side cursor FC=8]
     R --> C9[tx.go\ndatabase/sql Tx COMMIT / ROLLBACK FC=1]
     R --> C10[driver.go\nDriver registration + DSN parser]

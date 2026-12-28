@@ -520,8 +520,7 @@ func TestReplayConnectionLostAfterSend(t *testing.T) {
 		at   int
 	}{
 		{"EXECUTE of an INSERT", s.find(t, FuncExecute, 2)},
-		{"COMMIT after an INSERT", s.find(t, FuncEndTran, 1)},
-		{"COMMIT of a transaction", s.find(t, FuncEndTran, 4)},
+		{"COMMIT", s.find(t, FuncEndTran, 1)},
 		{"FETCH", s.find(t, FuncFetch, 1)},
 	} {
 		t.Run(c.name, func(t *testing.T) {

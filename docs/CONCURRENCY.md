@@ -74,9 +74,9 @@ the reply. Every path that can send a request or reconnect holds it:
 
 | Entry point | Can reconnect | Holds `conn.mu` | Cancel watcher |
 |:--|:--|:--|:--|
-| `conn.QueryContext`, `conn.ExecContext` (including the `PREPARE` and `EXECUTE` of a call with arguments, reading the generated key and committing an `INSERT`, and handle cleanup inside them) | yes | yes | yes |
+| `conn.QueryContext`, `conn.ExecContext` (including the `PREPARE` and `EXECUTE` of a call with arguments, the `LAST_INSERT_ID()` lookup and handle cleanup inside them) | yes | yes | yes |
 | `conn.Ping` | yes | yes | yes |
-| `conn.PrepareContext`, `stmt.ExecContext`, `stmt.QueryContext` (including preparing a statement again, reading the generated key and committing an `INSERT`, and handle cleanup inside them) | yes | yes | yes |
+| `conn.PrepareContext`, `stmt.ExecContext`, `stmt.QueryContext` (including preparing a statement again, the `LAST_INSERT_ID()` lookup and handle cleanup inside them) | yes | yes | yes |
 | `conn.Prepare`, `stmt.Exec`, `stmt.Query` (context-free forms, which `database/sql` does not call), `conn.ServerVersion`, `stmt.Close` | yes | yes | no |
 | `rows.Next` (when it fetches more rows) | yes | yes | yes (the query's context, and the DSN `readTimeout` when set) |
 | `rows.Close` (when the rows own their handle), and `rows.Next` or `rows.Close` when it sends a closed statement's deferred `CLOSE_REQ` | yes | yes | no |
@@ -169,16 +169,10 @@ expect:
   reusing. A reply that has already arrived wins over a later cancellation:
   the call returns its result, and if the cancellation interrupts the
   cleanup that follows (releasing the handle a direct query or execution
-  opened for itself), the connection is retired so the handle is not
-  left on a pooled session.
-- An `INSERT` with autocommit on is several requests: the `INSERT`,
-  `GET_GENERATED_KEYS` and `COMMIT` (see
-  [LastInsertId](API_REFERENCE.md#lastinsertid)). A cancellation before the
-  `COMMIT` is sent undoes the `INSERT`, and one while the reply to the
-  `COMMIT` is outstanding leaves its outcome unknown. The error matches the
-  context's error (`errors.Is`) and says which it is. In a transaction, a
-  cancellation while the key is read is reported by `Result.LastInsertId`
-  rather than by `Exec`.
+  opened for itself, the
+  `LAST_INSERT_ID()` lookup), the connection is retired so the handle is not
+  left on a pooled session, and a failed lookup is reported by
+  `Result.LastInsertId` rather than by `Exec`.
 - Fetching more rows (`Rows.Next` when its buffered rows run out) honors the
   context the query ran with, which `database/sql` keeps watching for the
   life of the rows: if the context has already ended, no `FETCH` is sent and
@@ -249,11 +243,8 @@ Run with `go test -race`:
   and an already canceled context sends nothing (#87).
   `TestReplyThatArrivedWinsOverLateCancel` and `TestLastInsertIDLookupCanceled`:
   a cancellation after the reply arrived returns the result without leaving
-  the handle on a pooled session, and one while the generated key is read in a
-  transaction keeps `Exec` successful with `LastInsertId` returning the error.
-  `TestInsertCanceledAtEachStep` and `TestInsertFailurePoints` in
-  `insert_test.go`: an autocommitted `INSERT` that is interrupted between its
-  requests reports truthfully whether it was committed.
+  the handle on a pooled session, and one during the `LAST_INSERT_ID()` lookup
+  keeps `Exec` successful with `LastInsertId` returning the error.
 - `TestCancelWatcherSkipsSocketClearedByReconnect`,
   `TestLateCancelDoesNotLeakIntoNextRequest`, `TestCancelDuringReconnectDial`
   and the stale-handle tests in `stale_handle_test.go` cover the cancel

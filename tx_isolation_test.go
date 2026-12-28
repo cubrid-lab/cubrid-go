@@ -336,7 +336,7 @@ func TestIsolationReappliedAfterReconnect(t *testing.T) {
 		switch {
 		case strings.HasPrefix(e, "s1 "):
 			s1 = append(s1, e)
-		case strings.HasPrefix(e, "s2 "):
+		case strings.HasPrefix(e, "s2 ") && !strings.Contains(e, " SELECT "):
 			s2 = append(s2, e)
 		}
 	}
@@ -349,10 +349,7 @@ func TestIsolationReappliedAfterReconnect(t *testing.T) {
 	// restored on the same new session after END_TRAN (FC1).
 	want := []string{
 		"s2 SET_DB_PARAMETER 5",
-		"s2 PREPARE_AND_EXECUTE SAVEPOINT cubrid_go_insert",
-		"s2 CLOSE_REQ SAVEPOINT cubrid_go_insert",
 		"s2 PREPARE_AND_EXECUTE INSERT INTO t VALUES (1)",
-		"s2 GET_GENERATED_KEYS INSERT INTO t VALUES (1)",
 		"s2 CLOSE_REQ INSERT INTO t VALUES (1)",
 		"s2 FC1",
 		"s2 SET_DB_PARAMETER 4",

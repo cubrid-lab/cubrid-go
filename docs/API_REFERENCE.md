@@ -764,29 +764,33 @@ id, err := result.LastInsertId()
 
 | Statement | `LastInsertId` |
 |:--|:--|
-| `INSERT ... VALUES`, `INSERT ... SET`, `REPLACE ... VALUES` | The first generated value |
-| The same, but no value was generated: no `AUTO_INCREMENT` column, an explicit id, or `ON DUPLICATE KEY UPDATE` updated a row | 0 |
-| `INSERT ... SELECT` | An error. The server would return one key for each row |
+| An `INSERT` or `REPLACE` that leaves the `AUTO_INCREMENT` column out, or gives it `NULL` or `DEFAULT` | The first generated value |
+| No value was generated: no `AUTO_INCREMENT` column, an explicit id, no row inserted, or `ON DUPLICATE KEY UPDATE` updated the row | 0 |
+| `ON DUPLICATE KEY UPDATE` with several rows that updated at least one of them | 0. The driver cannot tell which values were used |
+| The column gets an expression, even one that is `NULL` | 0 |
+| `INSERT ... SELECT` that gives the column a value from the query, or has `ON DUPLICATE KEY UPDATE` | An error. The driver cannot tell whether a value was generated |
 | A text with several statements that starts with an `INSERT` | An error |
+| A table of another server (`t@server`) | 0. The value is generated in a session that the driver does not see |
 | The generated value does not fit in an `int64` (a `NUMERIC` column) | An error |
 | Any other statement | 0 |
 
-An error from `LastInsertId` does not mean that the statement failed: `Exec` has returned it as successful.
+If a table has several `AUTO_INCREMENT` columns, the value is one that the server generated for one of them, not one that the statement gives: with two such columns, `INSERT INTO t (v, id) VALUES (1, 7)` returns the value of the other column.
 
-**How it works.** The driver runs the `INSERT` with the CAS flag "return generated keys" and then sends `GET_GENERATED_KEYS` (FC=34). CUBRID answers that request only while the transaction is open. With autocommit on, the driver therefore runs the `INSERT` with autocommit off, asks for the key and sends `COMMIT`:
+An error from `LastInsertId` does not mean that the statement failed: `Exec` has returned it as successful. Do not run the `INSERT` again because of it.
 
-- `Exec` returns success only after the `COMMIT` succeeded.
-- If the connection is lost or the context ends before the `COMMIT` is sent, the server rolls the `INSERT` back, and the error says `the INSERT was not committed`.
-- If the reply to the `COMMIT` is lost, it is unknown whether the `INSERT` is committed, and the error says so.
-- The locks of the `INSERT` are held for these two round trips.
+**How it works.** The driver runs the `INSERT` as you wrote it, once, and commits, repeats or undoes nothing for it. After that it reads `LAST_INSERT_ID()` together with the names of the table's columns, in one query on the same CAS session. `LAST_INSERT_ID()` belongs to the session: after an `INSERT` that generated no value it is still the id of an earlier one. So the driver compares the statement with the columns of the table and returns the id only if this `INSERT` must have generated it. A trigger on the table changes nothing: `LAST_INSERT_ID()` is then still the value of the row that you inserted.
 
-In a transaction the driver asks for the key and leaves the commit to you. If the key cannot be read there, `Exec` succeeds and `LastInsertId` returns the error. Before the first `INSERT` of its kind on a connection the driver sets the savepoint `cubrid_go_insert`.
+Which column is `AUTO_INCREMENT` is one more query, on the first `INSERT` into a table on each connection (two if the table has no such column). The driver keeps the answer for the connection and reads it again when the names of the columns have changed.
 
-**Tables with an INSERT trigger.** CUBRID cannot return the keys for such a table. It fails the `INSERT` when it is asked for them, or reports a wrong row count. The driver undoes that attempt, runs the `INSERT` again without asking, and reads `SELECT LAST_INSERT_ID()`. It remembers this for the connection. For you this means:
+- If the lookup fails, for example because the context ends during it, `Exec` still succeeds, because the `INSERT` has run, and `LastInsertId` returns the error.
+- If the connection is lost before the lookup, `LastInsertId` returns an error too. A new session does not know the id.
+- The lookup reads the definition of the table, so it can wait for a session that is just altering the table.
 
-- The first `INSERT` of its kind on each connection uses up an `AUTO_INCREMENT` value and runs the trigger twice. What the trigger wrote the first time is rolled back.
-- `LastInsertId` can still be the id of an earlier `INSERT` if this one generated none.
-- If the trigger is created after the connection has inserted into the table, the next `INSERT` in a transaction can fail once with an error that says to roll back and run it again.
+**Limits.** In these cases the driver cannot tell, and `LastInsertId` can be the id of an earlier `INSERT` if this one generated none:
+
+- The table is a view. The server does not say that a column of a view is `AUTO_INCREMENT`.
+- The user may insert into the table but not read it (`SELECT`).
+- Another session changes a column to or from `AUTO_INCREMENT` and keeps all column names (`ALTER TABLE ... MODIFY`, or a new table or view with the same columns). Connections that have already inserted into the table do not notice, and `LastInsertId` can also be 0 although a value was generated. Set `SetConnMaxLifetime` or restart the program after such a change.
 
 ### RowsAffected
 

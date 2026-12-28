@@ -12,25 +12,27 @@ import (
 )
 
 // insertRunner runs one INSERT on db, commits it and returns its result.
-type insertRunner func(t *testing.T, db *sql.DB, query string) (sql.Result, error)
+type insertRunner func(t *testing.T, db *sql.DB, query string, args ...any) (sql.Result, error)
 
 // liveInsertPaths are the ways in which database/sql sends an INSERT.
 var liveInsertPaths = map[string]insertRunner{
-	"autocommit": func(_ *testing.T, db *sql.DB, query string) (sql.Result, error) { return db.Exec(query) },
-	"autocommit, prepared": func(t *testing.T, db *sql.DB, query string) (sql.Result, error) {
+	"autocommit": func(_ *testing.T, db *sql.DB, query string, args ...any) (sql.Result, error) {
+		return db.Exec(query, args...)
+	},
+	"autocommit, prepared": func(t *testing.T, db *sql.DB, query string, args ...any) (sql.Result, error) {
 		st, err := db.Prepare(query)
 		if err != nil {
 			t.Fatalf("Prepare(%q): %v", query, err)
 		}
 		defer func() { _ = st.Close() }()
-		return st.Exec()
+		return st.Exec(args...)
 	},
-	"transaction": func(t *testing.T, db *sql.DB, query string) (sql.Result, error) {
+	"transaction": func(t *testing.T, db *sql.DB, query string, args ...any) (sql.Result, error) {
 		tx, err := db.Begin()
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := tx.Exec(query)
+		res, err := tx.Exec(query, args...)
 		if commitErr := tx.Commit(); commitErr != nil {
 			t.Fatalf("Commit: %v", commitErr)
 		}
@@ -66,27 +68,49 @@ func TestLastInsertIdIntegration(t *testing.T) {
 			db := openIntegrationDB(t)
 			db.SetMaxOpenConns(1)
 			auto, plain := newInsertTables(t, other)
+			const unknown = -1 // LastInsertId returns an error
+			null := any(nil)
 			for _, tc := range []struct {
-				query    string
+				query    string // A is the table with the key, P the other one
+				args     []any
 				id       int64
 				affected int64
-				rows     int // in auto and plain together, afterwards
+				rows     int // in both tables, afterwards
 			}{
-				{"INSERT INTO " + auto + " (v) VALUES (1)", 1, 1, 1},
-				{"INSERT INTO " + auto + " (v) VALUES (2), (3), (4)", 2, 3, 4},
-				{"INSERT INTO " + plain + " VALUES (5)", 0, 1, 5},
-				{"INSERT INTO " + auto + " (id, v) VALUES (100, 6)", 0, 1, 6},
-				{"INSERT INTO " + auto + " (v, u) VALUES (7, 7)", 5, 1, 7},
-				{"INSERT INTO " + auto + " (v, u) VALUES (8, 7) ON DUPLICATE KEY UPDATE v = 9", 0, 2, 7},
-				{"REPLACE INTO " + auto + " (id, v) VALUES (100, 10)", 0, 2, 7},
-				{"INSERT INTO " + auto + " (id, v) VALUES (200, 1), (NULL, 2)", 7, 2, 9},
-				{"INSERT INTO " + auto + " SET v = 11", 8, 1, 10},
+				{"INSERT INTO A (v) VALUES (1)", nil, 1, 1, 1},
+				{"INSERT INTO A (v) VALUES (2), (3), (4)", nil, 2, 3, 4},
+				{"INSERT INTO P VALUES (5)", nil, 0, 1, 5},
+				{"INSERT INTO A (id, v) VALUES (100, 6)", nil, 0, 1, 6},
+				{"INSERT INTO A (v, u) VALUES (7, 7)", nil, 5, 1, 7},
+				{"INSERT INTO A (v, u) VALUES (8, 7) ON DUPLICATE KEY UPDATE v = 9", nil, 0, 2, 7}, // uses up 6
+				{"REPLACE INTO A (id, v) VALUES (100, 10)", nil, 0, 2, 7},
+				{"REPLACE INTO A (v, u) VALUES (10, 7)", nil, 7, 2, 7},
+				{"INSERT INTO A (id, v) VALUES (200, 1), (NULL, 2)", nil, 8, 2, 9},
+				{"INSERT INTO A SET v = 11", nil, 9, 1, 10},
+				{"INSERT INTO A SET id = 300, v = 11", nil, 0, 1, 11},
+				{"INSERT INTO A SET v = ?, id = ?", []any{1, null}, 10, 1, 12},
+				{"INSERT INTO A VALUES (NULL, 12, NULL)", nil, 11, 1, 13},
+				{"INSERT INTO A VALUES (301, 1 + 1, NULL)", nil, 0, 1, 14},
+				{"INSERT INTO A VALUES (DEFAULT, 12, 12);", nil, 12, 1, 15},
+				{"INSERT INTO A (V, ID) VALUES (?, ?)", []any{1, 302}, 0, 1, 16},
+				{"INSERT INTO A (V, ID) VALUES (?, ?), (?, ?)", []any{1, 303, 1, null}, 13, 2, 18},
+				{"INSERT INTO [A] ([v], `id`, \"u\") VALUES (1, NULL, 14)", nil, 14, 1, 19},
+				{"INSERT /* A */ INTO DBA.A (v) VALUES ((SELECT COUNT(*) FROM P))", nil, 15, 1, 20},
+				{"INSERT INTO A (v, u) VALUES (1, 16), (2, 17) ON DUPLICATE KEY UPDATE v = 9", nil, 16, 2, 22},
+				{"INSERT INTO A (v, u) VALUES (1, 16), (2, 17) ON DUPLICATE KEY UPDATE v = 9", nil, 0, 4, 22}, // uses up 18 and 19
+				{"INSERT INTO A (v, u) VALUES (1, 16), (2, 21) ON DUPLICATE KEY UPDATE v = 9", nil, 0, 3, 23}, // 21 was inserted
+				{"INSERT INTO A (v) SELECT v FROM P", nil, 22, 1, 24},
+				{"INSERT INTO A (v) SELECT v FROM P WHERE v = 0", nil, 0, 0, 24},
+				{"INSERT INTO A (id, v) SELECT 304, v FROM P", nil, unknown, 1, 25},
+				{"INSERT INTO P SELECT v FROM P", nil, 0, 1, 26},
+				{"INSERT INTO A (v) VALUES (1)", nil, 23, 1, 27},
 			} {
-				res, err := run(t, db, tc.query)
+				query := strings.NewReplacer("[A]", "["+auto+"]", " A", " "+auto, ".A", "."+auto, " P", " "+plain).Replace(tc.query)
+				res, err := run(t, db, query, tc.args...)
 				if err != nil {
 					t.Fatalf("%s: %v", tc.query, err)
 				}
-				if id, err := res.LastInsertId(); id != tc.id || err != nil {
+				if id, err := res.LastInsertId(); id != max(tc.id, 0) || (err != nil) != (tc.id == unknown) {
 					t.Errorf("%s: LastInsertId = %d, %v; want %d", tc.query, id, err, tc.id)
 				}
 				if n, err := res.RowsAffected(); n != tc.affected || err != nil {
@@ -98,28 +122,38 @@ func TestLastInsertIdIntegration(t *testing.T) {
 			}
 
 			// A refused INSERT leaves nothing behind and the connection usable.
+			before := countRows(t, other, auto)
 			var integrity *IntegrityError
 			if _, err := run(t, db, "INSERT INTO "+auto+" (v, u) VALUES (1, 50), (2, 7)"); !errors.As(err, &integrity) || integrity.Code != -670 {
 				t.Errorf("duplicate key: error %v; want -670", err)
 			}
-			if n := countRows(t, other, auto); n != 9 {
-				t.Errorf("%d rows after a refused INSERT, want 9", n)
-			}
-
-			res, err := run(t, db, "INSERT INTO "+auto+" (v) SELECT v FROM "+plain)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if id, err := res.LastInsertId(); id != 0 || err == nil {
-				t.Errorf("INSERT ... SELECT: LastInsertId = %d, %v; want an error", id, err)
-			}
-			if n, err := res.RowsAffected(); n != 1 || err != nil {
-				t.Errorf("INSERT ... SELECT: RowsAffected = %d, %v", n, err)
-			}
-			if n := countRows(t, other, auto); n != 10 {
-				t.Errorf("%d rows after INSERT ... SELECT, want 10", n)
+			if n := countRows(t, other, auto); n != before {
+				t.Errorf("%d rows after a refused INSERT, want %d", n, before)
 			}
 		})
+	}
+}
+
+// With two AUTO_INCREMENT columns, LastInsertId is a value that the server
+// generated, never the one that the statement gives.
+func TestLastInsertIdTwoKeysIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	db := openIntegrationDB(t)
+	db.SetMaxOpenConns(1)
+	table := newOwnedTable(t, db, "twokeys", "id INT AUTO_INCREMENT, n BIGINT AUTO_INCREMENT(100, 1), v INT")
+	for _, tc := range []struct {
+		columns string
+		want    int64
+	}{{"(v) VALUES (1)", 1}, {"(v, id) VALUES (1, 7)", 101}, {"(v, n) VALUES (1, 7)", 2}, {"(id, n, v) VALUES (1, 1, 1)", 0}} {
+		res, err := db.Exec("INSERT INTO " + table + " " + tc.columns)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id, err := res.LastInsertId(); id != tc.want || err != nil {
+			t.Errorf("%s: LastInsertId = %d, %v; want %d", tc.columns, id, err, tc.want)
+		}
 	}
 }
 
@@ -145,99 +179,258 @@ func TestLastInsertIdNumericIntegration(t *testing.T) {
 	}
 }
 
-// For a table with an INSERT trigger CUBRID cannot return the keys, or fails
-// the INSERT when it is asked for them. The INSERT must work as before, once,
-// with one run of the trigger that counts.
+// An INSERT into a table with a trigger runs once, also in a transaction and
+// with a DEFERRED trigger, which runs at COMMIT, and it uses up one key for each
+// row. The trigger may exist from the start or appear while the connection is in
+// use.
 func TestInsertIntoTableWithTriggerIntegration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
 	other := openIntegrationDB(t)
 	for name, run := range liveInsertPaths {
-		t.Run(name, func(t *testing.T) {
-			db := openIntegrationDB(t)
-			db.SetMaxOpenConns(1)
-			auto, _ := newInsertTables(t, other)
-			// The ids of the log show whether an id of the trigger is returned.
-			log := newOwnedTable(t, other, "log", "id INT AUTO_INCREMENT(5000, 1), v INT")
-			if _, err := other.Exec("CREATE TRIGGER " + auto + "_t AFTER INSERT ON " + auto +
-				" EXECUTE INSERT INTO " + log + " (v) VALUES (obj.id)"); err != nil {
-				t.Fatal(err)
+		for _, when := range []string{"BEFORE", "AFTER", "DEFERRED"} {
+			for _, later := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/later=%v", name, when, later), func(t *testing.T) {
+					db := openIntegrationDB(t)
+					db.SetMaxOpenConns(1)
+					auto, _ := newInsertTables(t, other)
+					// The ids of the log show whether an id of the trigger is returned.
+					log := newOwnedTable(t, other, "log", "id INT AUTO_INCREMENT(5000, 1), v INT")
+					next := int64(1)
+					if later {
+						if _, err := run(t, db, "INSERT INTO "+auto+" (v) VALUES (0)"); err != nil {
+							t.Fatal(err)
+						}
+						next++
+					}
+					row := map[string]string{"BEFORE": "new"}[when]
+					if row == "" {
+						row = "obj" // fails if the row is gone when the trigger runs
+					}
+					if _, err := other.Exec("CREATE TRIGGER " + auto + "_t " + when + " INSERT ON " + auto +
+						" EXECUTE INSERT INTO " + log + " (v) VALUES (" + row + ".v)"); err != nil {
+						t.Fatal(err)
+					}
+					first := next
+					for i, rows := range []int64{1, 3, 1} {
+						query := "INSERT INTO " + auto + " (v) VALUES (1)" + strings.Repeat(", (2)", int(rows)-1)
+						res, err := run(t, db, query)
+						if err != nil {
+							t.Fatalf("INSERT %d: %v", i, err)
+						}
+						if id, err := res.LastInsertId(); id != next || err != nil {
+							t.Errorf("INSERT %d: LastInsertId = %d, %v; want %d", i, id, err, next)
+						}
+						if n, err := res.RowsAffected(); n != rows || err != nil {
+							t.Errorf("INSERT %d: RowsAffected = %d, %v; want %d", i, n, err, rows)
+						}
+						next += rows
+						a, l := countRows(t, other, auto), countRows(t, other, log)
+						if int64(a) != next-1 || int64(l) != next-first {
+							t.Errorf("INSERT %d: %d rows and %d runs of the trigger, want %d and %d", i, a, l, next-1, next-first)
+						}
+					}
+				})
 			}
-			total := 0
-			for i, query := range []string{
-				"INSERT INTO " + auto + " (v) VALUES (1)",
-				"INSERT INTO " + auto + " (v) VALUES (1), (2), (3)",
-				"INSERT INTO " + auto + " (v, u) VALUES (1, 1), (2, 2)",
-				"INSERT INTO " + auto + " (v) VALUES (4)",
-			} {
-				want := strings.Count(query, "), (") + 1
-				res, err := run(t, db, query)
-				if err != nil {
-					t.Fatalf("%s: %v", query, err)
-				}
-				var first int64
-				if err := other.QueryRow("SELECT id FROM " + auto + " ORDER BY id DESC LIMIT " + fmt.Sprint(want-1) + ", 1").Scan(&first); err != nil {
-					t.Fatal(err)
-				}
-				if id, err := res.LastInsertId(); id != first || err != nil {
-					t.Errorf("INSERT %d: LastInsertId = %d, %v; want %d", i, id, err, first)
-				}
-				if n, err := res.RowsAffected(); n != int64(want) || err != nil {
-					t.Errorf("INSERT %d: RowsAffected = %d, %v; want %d", i, n, err, want)
-				}
-				total += want
-				if a, l := countRows(t, other, auto), countRows(t, other, log); a != total || l != total {
-					t.Errorf("INSERT %d: %d rows and %d runs of the trigger, want %d", i, a, l, total)
-				}
-			}
-		})
+		}
 	}
 }
 
-// A trigger can appear after the connection has seen the table return its keys.
-// With autocommit on the caller does not notice. In a transaction the INSERT
-// fails once (from 11.0 on, where the server refuses it), and nothing of it is
-// left.
-func TestTriggerCreatedLaterIntegration(t *testing.T) {
+// The row of an INSERT into a table of another server (dblink) is stored once.
+// It is committed there at once, so nothing that the driver does afterwards
+// could take it back.
+func TestInsertIntoRemoteTableIntegration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	other := openIntegrationDB(t)
+	db := openIntegrationDB(t)
+	auto, _ := newInsertTables(t, db)
+	server := newLiveTableName(t, "srv")
+	// The server links to itself. An INSERT into such a table is new in 11.4.
+	var version string
+	if err := db.QueryRow("SELECT version()").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if v := strings.SplitN(version, ".", 3); v[0] < "11" || v[0] == "11" && v[1] < "4" {
+		return
+	}
+	if _, err := db.Exec("CREATE SERVER " + server + " (HOST='localhost', PORT=33000, DBNAME=testdb, USER=dba, PASSWORD='')"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.Exec("DROP SERVER " + server); err != nil {
+			t.Errorf("cleanup: %v", err)
+		}
+	})
+	rows := 0
 	for name, run := range liveInsertPaths {
 		db := openIntegrationDB(t)
 		db.SetMaxOpenConns(1)
-		auto, _ := newInsertTables(t, other)
-		query := "INSERT INTO " + auto + " (v) VALUES (1)"
-		if _, err := run(t, db, query); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := other.Exec("CREATE TRIGGER " + auto + "_t BEFORE INSERT ON " + auto + " IF new.v < 0 EXECUTE REJECT"); err != nil {
-			t.Fatal(err)
-		}
-		res, err := run(t, db, query)
-		if err != nil {
-			if name != "transaction" || !strings.Contains(err.Error(), "roll back the transaction and run it again") {
+		for i := 0; i < 2; i++ {
+			// The session has an id of its own, which is not the key of the row.
+			if _, err := db.Exec("INSERT INTO " + auto + " (v) VALUES (1)"); err != nil {
+				t.Fatal(err)
+			}
+			res, err := run(t, db, "INSERT INTO "+auto+"@"+server+" (v) VALUES (?)", i)
+			if err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
-			if res, err = run(t, db, query); err != nil {
-				t.Fatalf("%s, again: %v", name, err)
+			if id, err := res.LastInsertId(); id != 0 || err != nil {
+				t.Errorf("%s: LastInsertId = %d, %v; want 0", name, id, err)
 			}
-		}
-		var last int64
-		if err := other.QueryRow("SELECT MAX(id) FROM " + auto).Scan(&last); err != nil {
-			t.Fatal(err)
-		}
-		if id, err := res.LastInsertId(); id != last || err != nil {
-			t.Errorf("%s: LastInsertId = %d, %v; want %d", name, id, err, last)
-		}
-		if n := countRows(t, other, auto); n != 2 {
-			t.Errorf("%s: %d rows, want 2", name, n)
+			if rows += 2; countRows(t, db, auto) != rows {
+				t.Errorf("%s: %d rows, want %d", name, countRows(t, db, auto), rows)
+			}
 		}
 	}
 }
 
-// A user with only the INSERT privilege gets the keys without their values.
+// Work that is open on the connection before an INSERT is neither undone nor
+// committed by the driver.
+func TestInsertKeepsTransactionIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	db := openIntegrationDB(t)
+	db.SetMaxOpenConns(1)
+	auto, plain := newInsertTables(t, db)
+	if _, err := db.Exec("CREATE TRIGGER " + auto + "_t BEFORE INSERT ON " + auto + " IF new.v < 0 EXECUTE REJECT"); err != nil {
+		t.Fatal(err)
+	}
+	for _, commit := range []bool{true, false} {
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, query := range []string{
+			"INSERT INTO " + plain + " VALUES (1)",
+			"SAVEPOINT mine",
+			"INSERT INTO " + auto + " (v) VALUES (1)",
+			"INSERT INTO " + plain + " VALUES (2)",
+			"ROLLBACK TO SAVEPOINT mine",
+			"INSERT INTO " + auto + " (v) VALUES (2)",
+		} {
+			if _, err := tx.Exec(query); err != nil {
+				t.Fatalf("%s: %v", query, err)
+			}
+		}
+		end := tx.Rollback
+		if commit {
+			end = tx.Commit
+		}
+		if err := end(); err != nil {
+			t.Fatal(err)
+		}
+		if a, p := countRows(t, db, auto), countRows(t, db, plain); a != 1 || p != 1 {
+			t.Errorf("commit %v: %d and %d rows, want 1 and 1", commit, a, p)
+		}
+	}
+
+	// A text that runs with Query leaves its transaction open until the next
+	// statement. The first INSERT of a connection into a table with a trigger
+	// must not lose it.
+	fresh := openIntegrationDB(t)
+	fresh.SetMaxOpenConns(1)
+	rows, err := fresh.Query("INSERT INTO " + plain + " VALUES (3); SELECT 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = rows.Close()
+	if _, err := fresh.Exec("INSERT INTO " + auto + " (v) VALUES (3)"); err != nil {
+		t.Fatal(err)
+	}
+	if a, p := countRows(t, db, auto), countRows(t, db, plain); a != 2 || p != 2 {
+		t.Errorf("after Query: %d and %d rows, want 2 and 2", a, p)
+	}
+}
+
+// The driver keeps the columns of a table for the connection and notices when
+// the table has got other columns.
+func TestLastInsertIdAfterAlterIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	db, other := openIntegrationDB(t), openIntegrationDB(t)
+	db.SetMaxOpenConns(1)
+	auto := newOwnedTable(t, other, "auto", "id INT AUTO_INCREMENT, v INT")
+	plain := newOwnedTable(t, other, "plain", "v INT")
+	insert := func(table string, want int64) {
+		t.Helper()
+		res, err := db.Exec("INSERT INTO " + table + " (v) VALUES (1)")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id, err := res.LastInsertId(); id != want || err != nil {
+			t.Errorf("LastInsertId = %d, %v; want %d", id, err, want)
+		}
+	}
+	alter := func(db *sql.DB, ddl string) {
+		t.Helper()
+		if _, err := db.Exec("ALTER TABLE " + ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(auto, 1)
+	insert(plain, 0)
+	alter(other, plain+" ADD COLUMN id INT AUTO_INCREMENT(500, 1)")
+	alter(other, auto+" DROP COLUMN id")
+	insert(plain, 500)
+	insert(auto, 0)
+	// A change on the same connection is noticed even if the names stay.
+	alter(db, plain+" DROP COLUMN id")
+	alter(db, plain+" ADD COLUMN id INT")
+	insert(plain, 0)
+	if _, err := db.Exec("UPDATE " + plain + " SET id = 1"); err != nil {
+		t.Fatal(err)
+	}
+	alter(db, plain+" MODIFY id INT AUTO_INCREMENT(700, 1)")
+	insert(plain, 700)
+}
+
+// The server does not say whether a column of a view is AUTO_INCREMENT, so the
+// driver returns the last id of the session.
+func TestLastInsertIdOfViewIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	db := openIntegrationDB(t)
+	db.SetMaxOpenConns(1)
+	auto := newLiveTableName(t, "viewed")
+	// A view can be updated only if its table can be referred to. That is an
+	// option since 11.0, and the only kind before.
+	create := "CREATE TABLE " + auto + " (id INT AUTO_INCREMENT(40, 1), v INT)"
+	if _, err := db.Exec(create + " DONT_REUSE_OID"); err != nil {
+		if _, err := db.Exec(create); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		if _, err := db.Exec("DROP TABLE " + auto); err != nil {
+			t.Errorf("cleanup: %v", err)
+		}
+	})
+	if _, err := db.Exec("CREATE VIEW " + auto + "_v AS SELECT id, v FROM " + auto); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.Exec("DROP VIEW " + auto + "_v"); err != nil {
+			t.Errorf("cleanup: %v", err)
+		}
+	})
+	for want := int64(40); want < 42; want++ {
+		res, err := db.Exec("INSERT INTO " + auto + "_v (v) VALUES (1)")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id, err := res.LastInsertId(); id != want || err != nil {
+			t.Errorf("LastInsertId = %d, %v; want %d", id, err, want)
+		}
+	}
+}
+
+// The driver cannot read the columns of the table for a user with only the
+// INSERT privilege, and returns the last id of the session.
 func TestInsertWithoutSelectPrivilegeIntegration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
@@ -295,74 +488,8 @@ func TestInsertWithoutSelectPrivilegeIntegration(t *testing.T) {
 	}
 }
 
-// With this hint the server fails an INSERT of one row that it is asked to
-// return keys for, and leaves the row in the transaction (seen on 11.0 to
-// 11.4). Running it again without the savepoint would insert it twice.
-func TestInsertThatFailsAndLeavesItsRowIntegration(t *testing.T) {
-	if testing.Short() {
-		t.Skip("integration test")
-	}
-	db := openIntegrationDB(t)
-	for name, run := range liveInsertPaths {
-		auto, _ := newInsertTables(t, db)
-		for i := 1; i <= 2; i++ {
-			res, err := run(t, db, "INSERT /*+ INSERT_EXECUTION_MODE(0) */ INTO "+auto+" (v) VALUES (1)")
-			if err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-			if id, err := res.LastInsertId(); id < int64(i) || err != nil {
-				t.Errorf("%s: LastInsertId = %d, %v", name, id, err)
-			}
-			if n := countRows(t, db, auto); n != i {
-				t.Errorf("%s: %d rows after %d INSERTs", name, n, i)
-			}
-		}
-	}
-}
-
-// The savepoint must not undo or keep more than the INSERT it is for.
-func TestInsertKeepsTransactionIntegration(t *testing.T) {
-	if testing.Short() {
-		t.Skip("integration test")
-	}
-	db := openIntegrationDB(t)
-	auto, plain := newInsertTables(t, db)
-	if _, err := db.Exec("CREATE TRIGGER " + auto + "_t BEFORE INSERT ON " + auto + " IF new.v < 0 EXECUTE REJECT"); err != nil {
-		t.Fatal(err)
-	}
-	for _, commit := range []bool{true, false} {
-		tx, err := db.Begin()
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, query := range []string{
-			"INSERT INTO " + plain + " VALUES (1)",
-			"SAVEPOINT mine",
-			"INSERT INTO " + auto + " (v) VALUES (1)",
-			"INSERT INTO " + plain + " VALUES (2)",
-			"ROLLBACK TO SAVEPOINT mine",
-			"INSERT INTO " + auto + " (v) VALUES (2)",
-		} {
-			if _, err := tx.Exec(query); err != nil {
-				t.Fatalf("%s: %v", query, err)
-			}
-		}
-		end := tx.Rollback
-		if commit {
-			end = tx.Commit
-		}
-		if err := end(); err != nil {
-			t.Fatal(err)
-		}
-		if a, p := countRows(t, db, auto), countRows(t, db, plain); a != 1 || p != 1 {
-			t.Errorf("commit %v: %d and %d rows, want 1 and 1", commit, a, p)
-		}
-	}
-}
-
 // An autocommitted INSERT ends the other results that are open on its
-// connection, as it did when the server committed it, and a prepared INSERT
-// can be used many times.
+// connection, and a prepared INSERT can be used many times.
 func TestInsertAndOtherHandlesIntegration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
@@ -415,31 +542,36 @@ func TestInsertAndOtherHandlesIntegration(t *testing.T) {
 	}
 }
 
-// If the connection is lost before the COMMIT, the INSERT is not in the table
-// and the error says so.
-func TestInsertLostBeforeCommitIntegration(t *testing.T) {
+// If the connection is lost after an autocommitted INSERT and before the lookup
+// of its key, the row is stored, Exec succeeds, and LastInsertId returns an
+// error instead of the 0 of a new session.
+func TestLastInsertIdConnectionLostIntegration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
 	db := openIntegrationDB(t)
 	auto, _ := newInsertTables(t, db)
-	for _, lostAt := range []byte{FuncGetGeneratedKeys, FuncEndTran} {
+	for want := 1; want <= 3; want++ {
 		c, err := db.Conn(context.Background())
 		if err != nil {
 			t.Fatal(err)
 		}
 		_ = c.Raw(func(dc any) error {
 			lost := dc.(*conn)
-			lost.socket = &closeAtRequest{Conn: lost.socket, at: lostAt}
-			_, err = lost.ExecContext(context.Background(), "INSERT INTO "+auto+" (v) VALUES (1)", nil)
+			lost.casInfo[0] = 1 // no probe before the INSERT
+			lost.socket = &closeAtRequest{Conn: lost.socket, at: FuncCheckCas}
+			res, err := lost.ExecContext(context.Background(), "INSERT INTO "+auto+" (v) VALUES (1)", nil)
+			if err != nil {
+				t.Fatalf("Exec: %v", err)
+			}
+			if id, err := res.LastInsertId(); !errors.Is(err, errKeySessionLost) {
+				t.Errorf("LastInsertId = %d, %v; want an error", id, err)
+			}
 			return nil
 		})
-		if err == nil || errors.Is(err, driver.ErrBadConn) || !strings.Contains(err.Error(), "was not committed") {
-			t.Errorf("lost at FC%d: error %v; want one that says the INSERT was not committed", lostAt, err)
-		}
 		_ = c.Close()
-		if n := countRows(t, db, auto); n != 0 {
-			t.Errorf("lost at FC%d: %d rows in the table", lostAt, n)
+		if n := countRows(t, db, auto); n != want {
+			t.Errorf("%d rows in the table, want %d", n, want)
 		}
 	}
 }

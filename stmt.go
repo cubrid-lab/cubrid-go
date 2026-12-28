@@ -21,7 +21,6 @@ type stmt struct {
 	stmtType    int    // statement type (SELECT, INSERT, …)
 	bindCount   int    // number of ? placeholders
 	columns     []ColumnMetaData
-	insert      *insertText // the scanned query, set by the first Exec
 	closed      bool
 	// generation is the conn's physical-session generation at PREPARE. The
 	// handle is valid only on that session; see conn.sendAndRecvHandle.
@@ -123,37 +122,43 @@ func (s *stmt) ExecContext(ctx context.Context, args []driver.NamedValue) (drive
 // request completed and its result is returned even if ctx ended meanwhile,
 // and a handle opened for this execution alone is still closed.
 func (s *stmt) execLocked(ctx context.Context, args []driver.Value) (driver.Result, error) {
-	if s.insert == nil {
-		text := parseInsert(s.query)
-		s.insert = &text
-	}
-	return s.conn.execResultLocked(ctx, *s.insert, func(mode execMode) (executed, error) {
-		switch {
-		case s.openRows > 0 && len(args) == 0:
-			// Rows still fetch with the prepared handle, and executing it
-			// again would replace their server cursor (see openRows), so this
-			// execution gets its own handle from PREPARE_AND_EXECUTE.
-			res, err := s.conn.execSQLMode(s.query, mode)
-			if err != nil {
-				return executed{}, err
-			}
-			return executed{res.QueryHandle, s.conn.generation, true, s.stmtType, res.ResultInfos}, nil
-		case s.openRows > 0:
-			// As above, but PREPARE_AND_EXECUTE cannot carry bound values, so
-			// the statement is prepared again as a handle of its own.
-			h, res, err := s.conn.prepareAndExecuteBoundLocked(s.query, args, mode)
-			if err != nil {
-				return executed{}, err
-			}
-			return executed{h.handle, h.generation, true, s.stmtType, res.ResultInfos}, nil
-		default:
-			res, err := s.executeLocked(args, mode)
-			if err != nil {
-				return executed{}, err
-			}
-			return executed{s.queryHandle, s.generation, false, s.stmtType, res.ResultInfos}, nil
+	var resultInfos []ResultInfo
+	var session uint64 // on which the statement ran
+
+	switch {
+	case s.openRows > 0 && len(args) == 0:
+		// Rows still fetch with the prepared handle, and executing it
+		// again would replace their server cursor (see openRows), so this
+		// execution gets its own handle from PREPARE_AND_EXECUTE.
+		paeRes, err := s.conn.execSQL(s.query)
+		if err != nil {
+			return nil, ctxErrOr(ctx, err)
 		}
-	})
+		session = s.conn.generation
+		if paeRes.QueryHandle > 0 {
+			s.conn.closeQueryHandle(paeRes.QueryHandle, session)
+		}
+		resultInfos = paeRes.ResultInfos
+	case s.openRows > 0:
+		// As above, but PREPARE_AND_EXECUTE cannot carry bound values, so
+		// the statement is prepared again as a handle of its own.
+		h, res, err := s.conn.prepareAndExecuteBoundLocked(s.query, args)
+		if err != nil {
+			return nil, ctxErrOr(ctx, err)
+		}
+		session = h.generation
+		s.conn.closeQueryHandle(h.handle, session)
+		resultInfos = res.ResultInfos
+	default:
+		res, err := s.executeLocked(args)
+		if err != nil {
+			return nil, ctxErrOr(ctx, err)
+		}
+		session = s.generation
+		resultInfos = res.ResultInfos
+	}
+
+	return s.conn.execResultLocked(session, s.query, args, s.stmtType, resultInfos)
 }
 
 // ctxErrOr returns ctx's error if ctx is done, else err: a request that
@@ -204,7 +209,7 @@ func checkArgCount(want, got int) error {
 // Any other failure is returned as is and never repeated. If preparing again
 // failed (for example because the table was dropped), the statement has no
 // handle, and the next execution prepares it before anything else.
-func (s *stmt) executeLocked(args []driver.Value, mode execMode) (*ExecuteResult, error) {
+func (s *stmt) executeLocked(args []driver.Value) (*ExecuteResult, error) {
 	binds, err := encodeBindArgs(args)
 	if err != nil {
 		return nil, err
@@ -218,7 +223,7 @@ func (s *stmt) executeLocked(args []driver.Value, mode execMode) (*ExecuteResult
 		return nil, err
 	}
 	for retried := false; ; retried = true {
-		req := writeExecute(s.queryHandle, s.stmtType, binds, mode, s.conn.casInfo)
+		req := writeExecute(s.queryHandle, s.stmtType, binds, s.conn.autoCommit, s.conn.casInfo)
 		resp, err := s.conn.sendAndRecvHandle(s.generation, req)
 		if errors.Is(err, errStaleHandle) {
 			return nil, s.conn.staleStatementErr()
@@ -306,7 +311,7 @@ type boundHandle struct {
 // A stale-plan error (CAS_ER_STMT_POOLING) from this EXECUTE is returned, not
 // retried: the handle was prepared a moment ago, and only the statement's own
 // reused handle is re-prepared (see executeLocked).
-func (c *conn) prepareAndExecuteBoundLocked(query string, args []driver.Value, mode execMode) (boundHandle, *ExecuteResult, error) {
+func (c *conn) prepareAndExecuteBoundLocked(query string, args []driver.Value) (boundHandle, *ExecuteResult, error) {
 	binds, err := encodeBindArgs(args)
 	if err != nil {
 		return boundHandle{}, nil, err
@@ -320,7 +325,7 @@ func (c *conn) prepareAndExecuteBoundLocked(query string, args []driver.Value, m
 		c.closeQueryHandle(h.handle, h.generation)
 		return boundHandle{}, nil, err
 	}
-	req := writeExecute(h.handle, pr.StatementType, binds, mode, c.casInfo)
+	req := writeExecute(h.handle, pr.StatementType, binds, c.autoCommit, c.casInfo)
 	resp, err := c.sendAndRecvHandle(h.generation, req)
 	if errors.Is(err, errStaleHandle) {
 		return boundHandle{}, nil, c.staleStatementErr()
@@ -374,7 +379,7 @@ func (c *conn) finishCallResult(qh int, columns []ColumnMetaData, stmtType int, 
 // release it on Close. If the request fails while ctx is done, it returns
 // ctx's error. The caller holds c.mu.
 func (c *conn) queryBoundLocked(ctx context.Context, query string, args []driver.Value) (driver.Rows, error) {
-	h, res, err := c.prepareAndExecuteBoundLocked(query, args, c.mode())
+	h, res, err := c.prepareAndExecuteBoundLocked(query, args)
 	if err != nil {
 		return nil, ctxErrOr(ctx, err)
 	}
@@ -405,13 +410,15 @@ func (c *conn) queryBoundLocked(ctx context.Context, query string, args []driver
 // afterwards. Once the EXECUTE reply has arrived, the result is returned even
 // if ctx ended meanwhile. The caller holds c.mu.
 func (c *conn) execBoundLocked(ctx context.Context, query string, args []driver.Value) (driver.Result, error) {
-	return c.execResultLocked(ctx, parseInsert(query), func(mode execMode) (executed, error) {
-		h, res, err := c.prepareAndExecuteBoundLocked(query, args, mode)
-		if err != nil {
-			return executed{}, err
-		}
-		return executed{h.handle, h.generation, true, h.prepared.StatementType, res.ResultInfos}, nil
-	})
+	h, res, err := c.prepareAndExecuteBoundLocked(query, args)
+	if err != nil {
+		return nil, ctxErrOr(ctx, err)
+	}
+	result, err := c.execResultLocked(h.generation, query, args, h.prepared.StatementType, res.ResultInfos)
+	if err == nil {
+		c.closeQueryHandle(h.handle, h.generation)
+	}
+	return result, err
 }
 
 // sendPrepareLocked sends PREPARE (FC=2) for query and returns the new
@@ -501,7 +508,7 @@ func (s *stmt) queryLocked(ctx context.Context, args []driver.Value) (driver.Row
 		ownsHandle = true
 	case s.openRows > 0:
 		// As above, with bound values: a handle prepared for these rows.
-		h, res, err := s.conn.prepareAndExecuteBoundLocked(s.query, args, s.conn.mode())
+		h, res, err := s.conn.prepareAndExecuteBoundLocked(s.query, args)
 		if err != nil {
 			return nil, ctxErrOr(ctx, err)
 		}
@@ -516,7 +523,7 @@ func (s *stmt) queryLocked(ctx context.Context, args []driver.Value) (driver.Row
 		gen = h.generation
 		ownsHandle = true
 	default:
-		res, err := s.executeLocked(args, s.conn.mode())
+		res, err := s.executeLocked(args)
 		if err != nil {
 			return nil, ctxErrOr(ctx, err)
 		}
@@ -555,16 +562,14 @@ func (s *stmt) queryLocked(ctx context.Context, args []driver.Value) (driver.Row
 	return r, nil
 }
 
-// result implements driver.Result. lastInsertIDErr is set when an INSERT ran
-// and its generated key is not known; Exec succeeds then, and only
-// LastInsertId reports the error. rowsAffectedErr is the same for
-// RowsAffected.
+// result implements driver.Result. lastInsertIDErr is set when the
+// LAST_INSERT_ID() lookup after an INSERT failed; the INSERT itself ran, so
+// Exec succeeds and only LastInsertId reports the error.
 type result struct {
 	lastInsertID    int64
 	lastInsertIDErr error
 	rowsAffected    int64
-	rowsAffectedErr error
 }
 
 func (r *result) LastInsertId() (int64, error) { return r.lastInsertID, r.lastInsertIDErr }
-func (r *result) RowsAffected() (int64, error) { return r.rowsAffected, r.rowsAffectedErr }
+func (r *result) RowsAffected() (int64, error) { return r.rowsAffected, nil }
