@@ -61,6 +61,21 @@ class ReleaseNotesQualityTests(unittest.TestCase):
                             "v1.2.0 commits](https://github.com/cubrid-lab/example/commits/v1.2.0)")
         self.assertEqual([], self.check(body))
 
+    def test_link_to_the_old_organization_is_stale(self):
+        body = GOOD.replace("without changing", "after the move from github.com/cubrid-labs/example without changing")
+        self.assertTrue(any("stale organization link" in x for x in self.check(body)))
+        self.assertEqual([], self.check(body.replace("github.com/cubrid-labs", "cubrid-labs")))
+
+    def test_credit_ends_its_entry(self):
+        body = GOOD.replace("by @reviewed-human", "by @reviewed-human in the driver")
+        self.assertTrue(any("not at the end" in x for x in self.check(body)))
+        body = GOOD.replace("by @reviewed-human", "by @reviewed-human (first contribution 🎉)")
+        self.assertEqual([], self.check(body))
+
+    def test_wrapped_entry(self):
+        body = GOOD.replace("with a clearer message", "with a clearer\n  message")
+        self.assertTrue(any("wrapped list entry" in x for x in self.check(body)))
+
     def test_wrong_heading(self):
         self.assertTrue(any("heading" in x for x in self.check(GOOD, "v1.3.0")))
 
