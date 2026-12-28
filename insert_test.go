@@ -127,6 +127,16 @@ func TestGeneratesKey(t *testing.T) {
 		{"INSERT INTO t (id, n) VALUES (1, 7)", two, nil, 1, no},
 		{"INSERT INTO t (id, n) VALUES (1, NULL)", two, nil, 1, yes},
 		{"INSERT INTO t (id) SELECT 1", two, nil, 1, yes},
+		// A comma or NULL in a collection belongs to its value.
+		{"INSERT INTO t VALUES ({1, 2}, NULL)", one, nil, 1, yes},
+		{"INSERT INTO t VALUES ({1, NULL, 2}, 5)", one, nil, 1, no},
+		{"INSERT INTO t (id, v) VALUES ({NULL}, 5)", one, nil, 1, no},
+		{"INSERT INTO t VALUES ({}, NULL), ({{1, 2}, {3, (4)}}, NULL)", one, nil, 2, yes},
+		{"INSERT INTO t VALUES ({{1, NULL}, {2, NULL}, NULL}, 5)", one, nil, 1, no},
+		{"INSERT INTO t VALUES ({'}', ?, ?}, ?)", one, []driver.Value{nil, nil, int64(1)}, 1, no},
+		{"INSERT INTO t VALUES ({'}', ?, ?}, ?)", one, []driver.Value{int64(1), int64(1), nil}, 1, yes},
+		{"INSERT INTO t SET v = {1, 2}, id = NULL", one, nil, 1, yes},
+		{"INSERT INTO t SET v = {1, id = NULL, 2}, id = 5", one, nil, 1, no},
 	} {
 		got, err := parseInsert(tc.sql).generatesKey(tc.layout, tc.args, tc.affected)
 		if got != (tc.want == yes) || (err != nil) != (tc.want == unknown) {

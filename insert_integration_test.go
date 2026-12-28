@@ -687,6 +687,52 @@ func TestLastInsertIdOfViewIntegration(t *testing.T) {
 	}
 }
 
+// Commas and NULLs in a collection are not values of the INSERT.
+func TestLastInsertIdWithCollectionIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	db := openIntegrationDB(t)
+	table := newOwnedTable(t, db, "coll", "v SET(INT), id INT AUTO_INCREMENT PRIMARY KEY, l LIST(INT)")
+	for name, run := range liveInsertPaths {
+		db := openIntegrationDB(t)
+		db.SetMaxOpenConns(1)
+		for _, tc := range []struct {
+			query     string // after INSERT INTO t
+			args      []any
+			generated bool
+		}{
+			{"VALUES ({1, 2}, NULL, {3})", nil, true},
+			{"VALUES ({1, NULL, 2}, %d, {NULL, NULL})", nil, false},
+			{"VALUES ({}, NULL, NULL)", nil, true},
+			{"SET v = {1, 2}, l = {4, NULL}, id = NULL", nil, true},
+			{"SET v = {1, NULL}, id = %d, l = {4, 5}", nil, false},
+			{"VALUES ({1, ?}, %d, {?, 1})", []any{1, 2}, false},
+			{"(l, v, id) VALUES ({?, 1}, {2, ?}, ?)", []any{1, 2, nil}, true},
+			{"(l, v, id) VALUES ({(SELECT MAX(id) FROM T), 1}, {2, ABS(-1)}, NULL)", nil, true},
+		} {
+			var last int64
+			if err := db.QueryRow("SELECT NVL(MAX(id), 0) FROM " + table).Scan(&last); err != nil {
+				t.Fatal(err)
+			}
+			query := strings.Replace(tc.query, "%d", fmt.Sprint(last+1000), 1)
+			res, err := run(t, db, "INSERT INTO "+table+" "+strings.Replace(query, "FROM T", "FROM "+table, 1), tc.args...)
+			if err != nil {
+				t.Fatalf("%s, %s: %v", name, tc.query, err)
+			}
+			want := int64(0)
+			if tc.generated {
+				if err := db.QueryRow("SELECT LAST_INSERT_ID()").Scan(&want); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if id, err := res.LastInsertId(); id != want || err != nil || tc.generated == (id == 0) {
+				t.Errorf("%s, %s: LastInsertId = %d, %v; want %d", name, tc.query, id, err, want)
+			}
+		}
+	}
+}
+
 // The driver cannot read the columns of the table for a user with only the
 // INSERT privilege, and returns the last id of the session.
 func TestInsertWithoutSelectPrivilegeIntegration(t *testing.T) {

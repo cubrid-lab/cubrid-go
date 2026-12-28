@@ -305,7 +305,8 @@ func (s *sqlScanner) columnList() []string {
 // value reads one value of a list and the token after it, whose kind it
 // returns. null says that the value is NULL, DEFAULT, or a parameter that is
 // NULL, for each of which an AUTO_INCREMENT column gets a generated key. params
-// counts the parameters read so far.
+// counts the parameters read so far. A comma or NULL in parentheses or in a
+// collection, {1, NULL}, belongs to the value.
 func (s *sqlScanner) value(args []driver.Value, params *int) (null bool, end byte) {
 	depth := 0
 	for first := true; ; first = false {
@@ -313,9 +314,9 @@ func (s *sqlScanner) value(args []driver.Value, params *int) (null bool, end byt
 		switch {
 		case tok.kind == tokenEnd, depth == 0 && (tok.kind == ',' || tok.kind == ')' || tok.kind == ';' || tok.is("ON")):
 			return null, tok.kind
-		case tok.kind == '(':
+		case tok.kind == '(' || tok.kind == '{':
 			depth++
-		case tok.kind == ')':
+		case tok.kind == ')' || tok.kind == '}':
 			depth--
 		}
 		null = first && (tok.is("NULL") || tok.is("DEFAULT"))
