@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -64,7 +65,7 @@ type conn struct {
 	// sockMu lets the cancel watcher read socket while the request goroutine,
 	// which holds mu for the whole request, replaces it during a reconnect.
 	// socket is written only with both mu and sockMu held (see setSocket), or
-	// before the conn is published (Driver.Open).
+	// before the conn is published (connector.Connect).
 	sockMu sync.Mutex
 	// canceled records that the running request's context was canceled. The
 	// watcher sets it before expiring the socket deadline, and every deadline
@@ -115,14 +116,14 @@ func (c *conn) connect() error {
 	// can be used, even if this handshake fails part way.
 	c.generation++
 	// A reconnect runs inside a request: dial with the request's context, so
-	// canceling the request or reaching its deadline aborts the dial. Driver.Open
-	// has no request context.
+	// canceling the request or reaching its deadline aborts the dial.
+	// connector.Connect passes the caller's context the same way.
 	ctx := c.reqCtx
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	dialer := net.Dialer{Timeout: c.timeout}
-	brokerAddr := fmt.Sprintf("%s:%d", c.host, c.port)
+	brokerAddr := net.JoinHostPort(c.host, strconv.Itoa(c.port))
 	brokerConn, err := dialer.DialContext(ctx, "tcp", brokerAddr)
 	if err != nil {
 		return &OperationalError{CubridError{Code: -1,
@@ -158,7 +159,7 @@ func (c *conn) connect() error {
 	// Step 3: if port > 0, connect to the new CAS port; if 0, reuse the broker socket.
 	if newPort > 0 {
 		_ = brokerConn.Close()
-		casAddr := fmt.Sprintf("%s:%d", c.host, newPort)
+		casAddr := net.JoinHostPort(c.host, strconv.Itoa(newPort))
 		var casConn net.Conn
 		casConn, err = dialer.DialContext(ctx, "tcp", casAddr)
 		c.setSocket(casConn)
@@ -329,7 +330,7 @@ func (c *conn) sendAndRecvHandle(gen uint64, data []byte) ([]byte, error) {
 
 // retireTransport marks an interrupted physical CAS session unusable. The
 // caller holds c.mu in all production request paths, or calls it before the
-// conn is published (Driver.Open). A new database/sql
+// conn is published (connector.Connect). A new database/sql
 // connection may be opened for a later operation, but this session must never
 // be used to replay an ambiguous request.
 func (c *conn) retireTransport() {
@@ -501,6 +502,16 @@ func namedValuesToValues(args []driver.NamedValue) ([]driver.Value, error) {
 // which then clears any deadline the watcher left behind.
 func (c *conn) watchContextCancel(ctx context.Context) func() {
 	if c.socket == nil {
+		return func() {}
+	}
+	return c.startCancelWatch(ctx)
+}
+
+// startCancelWatch is watchContextCancel for a conn that may have no socket
+// yet, as in connector.Connect: setSocket expires a socket that is installed
+// after the cancellation.
+func (c *conn) startCancelWatch(ctx context.Context) func() {
+	if ctx.Done() == nil {
 		return func() {}
 	}
 

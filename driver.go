@@ -16,6 +16,7 @@
 package cubrid
 
 import (
+	"context"
 	"database/sql"
 	"database/sql/driver"
 	"errors"
@@ -30,36 +31,17 @@ func init() {
 	sql.Register("cubrid", &Driver{})
 }
 
-// Driver implements database/sql/driver.Driver.
+// Driver implements driver.Driver and driver.DriverContext.
 type Driver struct{}
 
-// Open parses the DSN and returns a new connection.
+// Open parses the DSN and returns a new connection. database/sql uses
+// OpenConnector instead.
 func (d *Driver) Open(dsn string) (driver.Conn, error) {
-	cfg, err := parseDSN(dsn)
+	cn, err := d.OpenConnector(dsn)
 	if err != nil {
 		return nil, err
 	}
-	c := &conn{
-		host:        cfg.host,
-		port:        cfg.port,
-		database:    cfg.database,
-		user:        cfg.user,
-		password:    cfg.password,
-		timeout:     cfg.timeout,
-		readTimeout: cfg.readTimeout,
-		autoCommit:  cfg.autoCommit,
-
-		defaultAutoCommit: cfg.autoCommit,
-	}
-	if err := c.connect(); err != nil {
-		// A handshake that failed after the CAS accepted the connection (for
-		// example, OpenDatabase rejected the credentials) leaves its socket
-		// open. No conn is returned, so close it here; otherwise the CAS
-		// keeps the session until its own timeout.
-		c.retireTransport()
-		return nil, err
-	}
-	return c, nil
+	return cn.Connect(context.Background())
 }
 
 // config holds parsed DSN parameters.
@@ -74,6 +56,16 @@ type config struct {
 	// context (FETCH, Commit, Rollback). 0, the default, means no bound.
 	readTimeout time.Duration
 	autoCommit  bool
+}
+
+// defaultConfig returns the values of the DSN parts that a DSN leaves out.
+func defaultConfig() *config {
+	return &config{
+		host:       "localhost",
+		port:       33000,
+		autoCommit: true,
+		timeout:    30 * time.Second,
+	}
 }
 
 // parseDSN parses a CUBRID DSN URL:
@@ -91,12 +83,7 @@ func parseDSN(dsn string) (*config, error) {
 		return nil, fmt.Errorf("cubrid: DSN scheme must be 'cubrid', got %q", u.Scheme)
 	}
 
-	cfg := &config{
-		host:       "localhost",
-		port:       33000,
-		autoCommit: true,
-		timeout:    30 * time.Second,
-	}
+	cfg := defaultConfig()
 
 	if u.Hostname() != "" {
 		cfg.host = u.Hostname()

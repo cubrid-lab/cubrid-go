@@ -239,7 +239,7 @@ Measure under production-like load and adjust from there. If requests begin queu
 ### CUBRID-specific notes
 
 - The pool limit should stay below the available CUBRID broker worker capacity. Setting `MaxOpenConns` higher than the broker can actually serve only shifts contention downstream.
-- `PingContext()` is a good readiness or startup check because it fails fast when the broker is unavailable or the DSN is invalid. On an existing pooled connection it sends `GET_DB_VERSION` and honors the context's deadline and cancellation. If that connection is dead and cannot reconnect, `PingContext` returns an error matching `driver.ErrBadConn` and the connection is discarded from the pool; `database/sql` does not retry the ping, so the next call uses a new connection. A connection interrupted by a canceled or timed-out request is also discarded rather than reused.
+- `PingContext()` is a good readiness or startup check because it fails fast when the broker is unavailable (an invalid DSN is already an error of `sql.Open`). Its context also bounds the dial and the handshake of a connection that it opens itself. On an existing pooled connection it sends `GET_DB_VERSION` and honors the context's deadline and cancellation. If that connection is dead and cannot reconnect, `PingContext` returns an error matching `driver.ErrBadConn` and the connection is discarded from the pool; `database/sql` does not retry the ping, so the next call uses a new connection. A connection interrupted by a canceled or timed-out request is also discarded rather than reused.
 - If your deployment has multiple application instances, size the pool per instance, not just per service. For example, `25` open connections across `4` replicas can become `100` broker sessions.
 - Each pooled connection is one CAS session and runs one request at a time; goroutines run in parallel on different connections. `*sql.DB` is safe for concurrent use, and an automatic reconnect affects only the connection whose request triggered it. If you close a statement prepared on a `Tx` or `sql.Conn` while its `Rows` are open, the driver keeps the server handle until those rows are closed, so they still return their own rows ([#86](https://github.com/cubrid-lab/cubrid-go/issues/86)); closing `Rows` before their statement remains the simplest pattern. `QueryContext`, `ExecContext`, `PingContext`, `PrepareContext` and `Stmt.ExecContext`/`Stmt.QueryContext` honor context cancellation; fetching more rows (`Rows.Next`), `Commit` and `Rollback` do not yet ([#87](https://github.com/cubrid-lab/cubrid-go/issues/87)). See [Concurrency](docs/CONCURRENCY.md) for the full contract.
 
@@ -368,6 +368,7 @@ flowchart TD
     R --> C8[rows.go\ndatabase/sql Rows lazy server-side cursor FC=8]
     R --> C9[tx.go\ndatabase/sql Tx COMMIT / ROLLBACK FC=1]
     R --> C10[driver.go\nDriver registration + DSN parser]
+    R --> C11[connector.go\nConfig + Connector for sql.OpenDB]
     R --> D[dialector/ separate Go module]
     D --> D1[cubrid.go\nGORM Dialector + Migrator]
 ```
