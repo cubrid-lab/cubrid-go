@@ -502,6 +502,7 @@ When reading result rows, the driver returns these Go types:
 | `DATE` | `time.Time` | Normalized to UTC |
 | `TIME` | `time.Time` | Normalized to UTC |
 | `TIMESTAMP`, `DATETIME` | `time.Time` | Normalized to UTC |
+| zero date (`0000-00-00`) of any type above or with a time zone | not supported | Reading it returns an error that names the column, because `time.Time` has no such value. Select `CAST(column AS VARCHAR)`, or `NULLIF(column, DATE'0000-00-00')` to read it as `NULL` |
 | `BIT`, `BIT VARYING` | `[]byte` | An empty value is an empty, non-nil `[]byte`, not `nil` |
 | `BLOB`, `CLOB` | not supported yet | Reading a non-NULL value returns an error, because the cell holds the server's LOB locator and the driver does not read LOB data yet ([#115](https://github.com/cubrid-lab/cubrid-go/issues/115)). Select `BLOB_TO_BIT(column)` or `CLOB_TO_CHAR(column)` instead |
 | `TIMESTAMPTZ`, `TIMESTAMPLTZ`, `DATETIMETZ`, `DATETIMELTZ` | `time.Time` | In the zone the server sends: a fixed offset (`+09:00`) or a named region (`Asia/Seoul`), **not** normalized to UTC. A named region needs a zone database (the system's, or `import _ "time/tzdata"`); without one, reading the value returns an error. For a named region the instant follows Go's zone database, which can differ from the server's |
