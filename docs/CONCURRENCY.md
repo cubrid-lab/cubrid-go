@@ -89,15 +89,15 @@ the reply. Every path that can send a request or reconnect holds it:
 
 | State | Written by | Protection |
 |:--|:--|:--|
-| `socket` | `connect` (handshake and reconnect), `checkReconnect` | `conn.mu` and `sockMu`, through `setSocket`; or before `Driver.Open` returns the connection. The cancel watcher reads it under `sockMu` only. |
+| `socket` | `connect` (handshake and reconnect), `checkReconnect` | `conn.mu` and `sockMu`, through `setSocket`; or before `connector.Connect` returns the connection. The cancel watcher reads it under `sockMu` only. |
 | `generation` (physical session number) | `connect` | `conn.mu` |
 | `casInfo` (CAS status, including in/out of transaction) | `connect`, every reply, `CHECK_CAS` | `conn.mu` |
-| `closed` | `Close`, `retireTransport`, an interrupted probe | `conn.mu`, or before `Driver.Open` returns the connection (`retireTransport` on a failed handshake) |
+| `closed` | `Close`, `retireTransport`, an interrupted probe | `conn.mu`, or before `connector.Connect` returns the connection (`retireTransport` on a failed handshake) |
 | `autoCommit` | `Begin`, `BeginTx`, `Commit`, `Rollback` | `conn.mu` |
 | `protoVer` | `connect` | `conn.mu` |
-| `reqCtx`, `reqDeadline` (running request) | start and end of `QueryContext`, `ExecContext`, `PrepareContext`, `stmt.ExecContext`, `stmt.QueryContext`, `BeginTx`, `Ping` | `conn.mu` |
+| `reqCtx`, `reqDeadline` (running request) | start and end of `QueryContext`, `ExecContext`, `PrepareContext`, `stmt.ExecContext`, `stmt.QueryContext`, `BeginTx`, `Ping`; `connector.Connect` for the dial and handshake | `conn.mu`, or before `connector.Connect` returns the connection |
 | `canceled` (sticky cancellation of the running request) | cancel watcher; cleared when the watcher stops | atomic |
-| host, port, credentials, `timeout`, `readTimeout` | `Driver.Open` | not changed after `Open` |
+| host, port, credentials, `timeout`, `readTimeout` | `connector.Connect` | not changed after `Connect` |
 | `stmt.closed`, `stmt.queryHandle`, `stmt.openRows` (rows that may still fetch with the statement's handle); `stmt.generation`, `stmt.stmtType`, `stmt.bindCount`, `stmt.columns` | `stmt.Close`, `stmt.Query`, `stmt.Exec` (which prepare the statement again when the server no longer has a valid plan for it), and `rows.Next`/`rows.Close` when they stop using the handle | `conn.mu` |
 | statement SQL (`query`) | `conn.Prepare` | not changed after `Prepare` |
 | `rows` buffer, offsets, `closed`, `queryHandle`, `stmt` | `rows.Next`, `rows.Close` | the caller (`database/sql` connection lock) |
@@ -113,6 +113,10 @@ none while it dials; `setSocket` gives a new socket an expired deadline if the
 request was already canceled, and every later deadline the request sets keeps
 the socket expired. The watcher is stopped and waited for before the request
 releases `conn.mu`, so it never touches the next request on the connection.
+
+`connector.Connect` starts the same watcher for the dial and handshake of a new
+connection. Nothing else can use that connection yet, so it does not take
+`conn.mu`.
 
 ### Reconnects and requests in flight
 

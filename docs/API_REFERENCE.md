@@ -197,7 +197,7 @@ defer db.Close()
 | `AutoCommit` | `autocommit` | |
 | `Timeout`, `ReadTimeout` | `timeout`, `readTimeout` | not negative; `0` means no bound |
 
-Start from `NewConfig()`. A `cubrid.Config{...}` literal has Go's zero values where a field is left out: autocommit off and no timeout. Printing a `Config` or a connector hides the password. `NewConnector` keeps a copy, so changing the `Config` afterwards does not change the pool.
+Start from `NewConfig()`. A `cubrid.Config{...}` literal has Go's zero values where a field is left out: autocommit off and no timeout. Printing a `Config` or a connector, logging it with `log/slog` and encoding a `Config` as JSON leave the password out (decoding JSON does not set it either). Two cases still show it: a `Config` in an unexported field of your own struct printed with `%v` or `%+v`, and other encoders such as gob and XML. `NewConnector` keeps a copy, so changing the `Config` afterwards does not change the pool.
 
 ### db.Query / db.QueryRow
 
@@ -368,7 +368,10 @@ Ping sends a `GET_DB_VERSION` request (FC=15) to the server and expects a versio
 cubrid-go uses Go's built-in `database/sql` connection pool. Configure it after `sql.Open`:
 
 ```go
-db, _ := sql.Open("cubrid", dsn)
+db, err := sql.Open("cubrid", dsn)
+if err != nil {
+    log.Fatal(err)
+}
 
 // Maximum number of open connections (default: unlimited)
 db.SetMaxOpenConns(25)
@@ -683,7 +686,10 @@ Retrieve the CUBRID server version string:
 
 ```go
 // Using the underlying driver connection
-db, _ := sql.Open("cubrid", dsn)
+db, err := sql.Open("cubrid", dsn)
+if err != nil {
+    log.Fatal(err)
+}
 conn, err := db.Conn(context.Background())
 if err != nil {
     log.Fatal(err)
