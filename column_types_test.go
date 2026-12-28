@@ -136,7 +136,8 @@ func TestIntegrationColumnTypes(t *testing.T) {
 			"BLOB interface {} " + none + " nullable=true,true",
 			"SET interface {} " + none + " nullable=true,true",
 		}},
-		{"SELECT COUNT(*), v || 'x', NULL, MAX(n) FROM " + tbl + " GROUP BY v", []string{
+		// Not COUNT(*): it is INTEGER on CUBRID 10.2 and 11.0 and BIGINT on 11.2 and 11.4.
+		{"SELECT MAX(b), v || 'x', NULL, MAX(n) FROM " + tbl + " GROUP BY v", []string{
 			"BIGINT int64 " + none + " nullable=false,false",
 			"VARCHAR string " + none + " nullable=false,false",
 			"NULL interface {} " + none + " nullable=false,false",
