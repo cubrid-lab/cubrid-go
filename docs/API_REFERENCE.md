@@ -9,6 +9,7 @@ Complete reference for the `cubrid-go` pure Go database driver.
 - [DSN Format](#dsn-format)
 - [database/sql Interface](#databasesql-interface)
   - [sql.Open](#sqlopen)
+  - [sql.OpenDB with a Config](#sqlopendb-with-a-config)
   - [db.Query / db.QueryRow](#dbquery--dbqueryrow)
   - [db.Exec](#dbexec)
   - [db.Prepare](#dbprepare)
@@ -136,7 +137,8 @@ cubrid-go implements the standard `database/sql/driver` interfaces:
 
 | Interface | Implementation | Description |
 |:----------|:---------------|:------------|
-| `driver.Driver` | `Driver` | Parses DSN, creates connections |
+| `driver.Driver`, `driver.DriverContext` | `Driver` | Parses the DSN, creates a connector |
+| `driver.Connector` | returned by `NewConnector` and `Driver.OpenConnector` | Creates connections from one configuration |
 | `driver.Conn` | `conn` | TCP connection to CAS broker |
 | `driver.Stmt` | `stmt` | Server-side prepared statement |
 | `driver.Rows` | `rows` | Lazy result set with server-side cursor |
@@ -164,7 +166,38 @@ if err := db.Ping(); err != nil {
 }
 ```
 
-> **Note**: `sql.Open` does NOT immediately connect. The first actual TCP connection happens on the first query or `Ping()`.
+> **Note**: `sql.Open` does NOT immediately connect. The first actual TCP connection happens on the first query or `Ping()`. It does parse the DSN, once for the whole pool, so an invalid DSN is an error of `sql.Open` itself.
+
+The context of the call that needs a new connection (`PingContext`, `QueryContext`, `Conn` and so on) also bounds the dial and the handshake of that connection, together with the DSN `timeout`. If the context ends first, the call returns the context's error and the socket is closed.
+
+### sql.OpenDB with a Config
+
+`NewConnector` takes the same settings as typed fields instead of a DSN, so a password or database name needs no percent-encoding:
+
+```go
+cfg := cubrid.NewConfig() // localhost:33000, autocommit on, timeout 30s, no read timeout
+cfg.Host = "db.example.com"
+cfg.Database = "production"
+cfg.User = "app"
+cfg.Password = os.Getenv("CUBRID_PASSWORD")
+
+connector, err := cubrid.NewConnector(cfg)
+if err != nil {
+    log.Fatal(err)
+}
+db := sql.OpenDB(connector)
+defer db.Close()
+```
+
+| Field | DSN part | Checked by `NewConnector` |
+|:------|:---------|:--------------------------|
+| `Host`, `Port` | host and port | host not empty, port 1 to 65535 |
+| `Database` | path | not empty |
+| `User`, `Password` | user information | |
+| `AutoCommit` | `autocommit` | |
+| `Timeout`, `ReadTimeout` | `timeout`, `readTimeout` | not negative; `0` means no bound |
+
+Start from `NewConfig()`. A `cubrid.Config{...}` literal has Go's zero values where a field is left out: autocommit off and no timeout. Printing a `Config` hides the password. `NewConnector` keeps a copy, so changing the `Config` afterwards does not change the pool.
 
 ### db.Query / db.QueryRow
 
