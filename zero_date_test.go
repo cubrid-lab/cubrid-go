@@ -49,8 +49,8 @@ func TestReadCellKeepsRealDatesNearZero(t *testing.T) {
 }
 
 // TestZeroDateIntegration checks, on a live server, that a zero date is an
-// error that names the column, that the rows around it and the connection stay
-// usable, and that both ways the error suggests work.
+// error that names the column, that it ends the result set, that the connection
+// stays usable for other queries, and that both ways the error suggests work.
 func TestZeroDateIntegration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
@@ -73,6 +73,22 @@ func TestZeroDateIntegration(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "zero date") || !strings.Contains(err.Error(), `"`+col+`"`) {
 			t.Errorf("%s: zero date: got %v, err %v; want an error that names the column", col, got, err)
 		}
+	}
+
+	// The error ends the result set: the row after the zero date is not read.
+	if _, err := db.Exec("INSERT INTO " + table + " (id, d) VALUES (3, DATE'2024-02-29')"); err != nil {
+		t.Fatalf("INSERT: %v", err)
+	}
+	rows, err := db.Query("SELECT id, d FROM " + table + " ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := 0
+	for rows.Next() {
+		read++
+	}
+	if err := rows.Err(); read != 1 || err == nil || !strings.Contains(err.Error(), "zero date") {
+		t.Errorf("read %d rows, err %v; want 1 row and the zero date error", read, err)
 	}
 
 	var text string
