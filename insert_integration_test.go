@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"testing"
@@ -44,6 +45,20 @@ var liveInsertPaths = map[string]insertRunner{
 func newInsertTables(t *testing.T, db *sql.DB) (auto, plain string) {
 	auto = newOwnedTable(t, db, "auto", "id INT AUTO_INCREMENT PRIMARY KEY, v INT NOT NULL, u INT UNIQUE")
 	return auto, newOwnedTable(t, db, "plain", "v INT")
+}
+
+// integrationConfig is the configuration of openIntegrationDB.
+func integrationConfig(t *testing.T) config {
+	t.Helper()
+	dsn := os.Getenv("CUBRID_GO_TEST_DSN")
+	if dsn == "" {
+		dsn = defaultIntegrationDSN
+	}
+	cfg, err := parseDSN(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return *cfg
 }
 
 func countRows(t *testing.T, db *sql.DB, table string) int {
@@ -255,7 +270,19 @@ func TestInsertIntoRemoteTableIntegration(t *testing.T) {
 	if v := strings.SplitN(version, ".", 3); v[0] < "11" || v[0] == "11" && v[1] < "4" {
 		return
 	}
-	if _, err := db.Exec("CREATE SERVER " + server + " (HOST='localhost', PORT=33000, DBNAME=testdb, USER=dba, PASSWORD='')"); err != nil {
+	// The server reaches its own broker at an address that the client may not
+	// know, for example if a port of a container is published under another number.
+	addr := os.Getenv("CUBRID_GO_TEST_LINK_ADDR")
+	if addr == "" {
+		addr = "localhost:33000"
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatalf("CUBRID_GO_TEST_LINK_ADDR: %v", err)
+	}
+	cfg := integrationConfig(t)
+	if _, err := db.Exec(fmt.Sprintf("CREATE SERVER %s (HOST='%s', PORT=%s, DBNAME=[%s], USER=[%s], PASSWORD='%s')",
+		server, host, port, cfg.database, cfg.user, strings.ReplaceAll(cfg.password, "'", "''"))); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -687,16 +714,18 @@ func TestInsertWithoutSelectPrivilegeIntegration(t *testing.T) {
 	if err := dba.QueryRow("SELECT COUNT(*) FROM dba." + auto).Scan(new(int)); err == nil {
 		table = "dba." + auto // since 11.2 another user has to name the owner
 	}
-	dsn := os.Getenv("CUBRID_GO_TEST_DSN")
-	if dsn == "" {
-		dsn = defaultIntegrationDSN
-	}
-	db, err := sql.Open("cubrid", strings.Replace(dsn, "://dba:", "://"+user+":", 1))
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := integrationConfig(t)
+	cfg.user, cfg.password = user, "" // CREATE USER above sets no password
+	db := sql.OpenDB(&connector{cfg: cfg})
 	defer func() { _ = db.Close() }()
 	db.SetMaxOpenConns(1)
+	var current string
+	if err := db.QueryRow("SELECT CURRENT_USER").Scan(&current); err != nil || !strings.EqualFold(current, user) {
+		t.Fatalf("connected as %q, %v; want %s", current, err, user)
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(new(int)); err == nil {
+		t.Fatal("the user can read the table")
+	}
 	rows := 0
 	for name, run := range liveInsertPaths {
 		for i := 0; i < 2; i++ {
