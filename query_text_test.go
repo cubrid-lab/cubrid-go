@@ -294,7 +294,7 @@ func TestQueryTextReportsALostConnection(t *testing.T) {
 func TestQueryTextWaitsForOtherRowsAndTransactions(t *testing.T) {
 	const text = "SELECT v FROM t; INSERT INTO t VALUES (1)"
 	ctx := context.Background()
-	for _, begin := range []bool{false, true} {
+	for _, tc := range []struct{ begin, readAll bool }{{false, false}, {false, true}, {true, false}, {true, true}} {
 		s := &textServer{inline: 1}
 		c := startText(t, s, true)
 		first, err := c.QueryContext(ctx, text, nil)
@@ -305,30 +305,39 @@ func TestQueryTextWaitsForOtherRowsAndTransactions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		dest := make([]driver.Value, 1)
+		read := func(name string, r driver.Rows) {
+			t.Helper()
+			for i := 0; i < 2; i++ {
+				if err := r.Next(dest); err != nil {
+					t.Fatalf("%+v: row %d of the %s rows: %v", tc, i+1, name, err)
+				}
+			}
+		}
+		want := []byte{FuncPrepareAndExecute, FuncPrepareAndExecute}
+		if tc.readAll {
+			read("second", second) // the last FETCH must not commit
+			want = append(want, FuncFetch)
+		}
 		if err := second.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if begin {
+		if tc.begin {
 			if _, err := c.Begin(); err != nil {
 				t.Fatal(err)
 			}
 		}
-		dest := make([]driver.Value, 1)
-		for i := 0; i < 2; i++ {
-			if err := first.Next(dest); err != nil {
-				t.Fatalf("row %d of the other rows: %v", i+1, err)
-			}
-		}
+		read("first", first)
 		if err := first.Close(); err != nil {
 			t.Fatal(err)
 		}
-		want := []byte{FuncPrepareAndExecute, FuncPrepareAndExecute, FuncCloseReqHandle, FuncFetch}
-		if !begin {
+		want = append(want, FuncCloseReqHandle, FuncFetch)
+		if !tc.begin {
 			want = append(want, FuncEndTran)
 		}
 		want = append(want, FuncCloseReqHandle)
 		if got := s.sent(c); !reflect.DeepEqual(got, want) {
-			t.Errorf("begin=%v: requests %v, want %v", begin, got, want)
+			t.Errorf("%+v: requests %v, want %v", tc, got, want)
 		}
 	}
 }
@@ -395,6 +404,7 @@ func TestIntegrationQueryTextIsCommitted(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer func() { _ = rows.Close() }()
 			read(t, rows, tc.limit, tc.want)
 			if n := stored(t); n != 1 {
 				t.Errorf("another session sees %d rows, want 1", n)
@@ -408,6 +418,7 @@ func TestIntegrationQueryTextIsCommitted(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer func() { _ = outer.Close() }()
 		if err := c.QueryRowContext(ctx, "SELECT 1; "+insert).Scan(new(int)); err != nil {
 			t.Fatal(err)
 		}
@@ -422,14 +433,17 @@ func TestIntegrationQueryTextIsCommitted(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer func() { _ = stmt.Close() }()
 		first, err := stmt.Query()
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer func() { _ = first.Close() }()
 		second, err := stmt.Query()
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer func() { _ = second.Close() }()
 		read(t, second, 5, 5)
 		read(t, first, 9999, 3000)
 		_ = stmt.Close()
@@ -445,10 +459,12 @@ func TestIntegrationQueryTextIsCommitted(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer func() { _ = tx.Rollback() }()
 		rows, err := tx.Query(selectMany + "; " + insert)
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer func() { _ = rows.Close() }()
 		read(t, rows, 9999, 3000)
 		if err := tx.Rollback(); err != nil {
 			t.Fatal(err)
