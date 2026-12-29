@@ -83,7 +83,7 @@ A statement outside a `*sql.Tx` then leaves a transaction open, and nothing comm
 - **On one `*sql.Conn` the transaction stays open** until you end it. Get a `*sql.Tx` from `conn.BeginTx` and call `Commit`: it also commits the statements before it. `conn.Close` without that rolls back.
 - **Each statement on `*sql.DB` opens a new connection**, a `SELECT` too. Read inside a `*sql.Tx` or on a `*sql.Conn` as well.
 
-cubrid-go v0.3.0 and earlier gave the connection to the next caller with the transaction still open. A program with one caller at a time could rely on that: a `db.Exec`, or GORM's `AutoMigrate`, was committed by the next `Commit` on the same connection. **It now loses that work.** Put it in a transaction, or use `autocommit=true`, the default.
+cubrid-go v0.3.0 and earlier gave the connection to the next caller with the transaction still open. A program with one caller at a time could rely on that: a `db.Exec`, or GORM's `AutoMigrate`, was committed by the next `Commit` on the same connection. In v0.3.0, `Commit` and `Rollback` also switched their connection to `autocommit=true` for good, so every later `db.Exec` on it was committed at once, also with several callers. **Such a program now loses that work.** Put it in a transaction, or use `autocommit=true`, the default.
 
 ### DSN Examples
 

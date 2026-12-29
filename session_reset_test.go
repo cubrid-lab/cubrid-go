@@ -227,6 +227,15 @@ func TestPoolDropsSessionWithOpenTransactionIntegration(t *testing.T) {
 		t.Errorf("another session sees %d rows from %d to %d, want 2 and 3: the INSERT of an earlier caller was committed", rows, least, most)
 	}
 
+	// The same holds for DDL: the table is gone when the Exec returns.
+	ddl := table + "_ddl"
+	t.Cleanup(func() { _, _ = observer.Exec("DROP TABLE IF EXISTS " + ddl) })
+	mustExec(t, manual, "CREATE TABLE "+ddl+" (id INT)")
+	var tables int
+	if err := observer.QueryRow("SELECT COUNT(*) FROM db_class WHERE class_name = ?", strings.ToLower(ddl)).Scan(&tables); err != nil || tables != 0 {
+		t.Errorf("after a CREATE TABLE outside a transaction: %d tables, %v, want 0", tables, err)
+	}
+
 	// A sql.Conn keeps the open transaction until its caller ends it.
 	c, err := manual.Conn(context.Background())
 	if err != nil {
