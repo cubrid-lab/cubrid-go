@@ -3,6 +3,7 @@ package dialector
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 
 	"gorm.io/gorm"
@@ -19,6 +20,7 @@ func (r execReply) RowsAffected() (int64, error) { return r.affected, nil }
 // answers with the next reply, or with one affected row when none is left.
 type recordingPool struct {
 	replies []execReply
+	failAt  int // the statement that fails, counted from 1
 	sent    []string
 	args    [][]interface{}
 }
@@ -26,6 +28,9 @@ type recordingPool struct {
 func (p *recordingPool) ExecContext(_ context.Context, query string, args ...interface{}) (sql.Result, error) {
 	p.sent = append(p.sent, query)
 	p.args = append(p.args, args)
+	if len(p.sent) == p.failAt {
+		return nil, errors.New("refused by the server")
+	}
 	if len(p.replies) == 0 {
 		return execReply{affected: 1}, nil
 	}
