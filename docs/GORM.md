@@ -415,7 +415,9 @@ err := tx.WithContext(ctx).Transaction(func(nested *gorm.DB) error {
 
 - The commit of the outer transaction returns an error, and `errors.Is` finds `sql.ErrTxDone` in it (`sql: transaction has already been committed or rolled back`).
 - Later statements on the outer transaction return an error too. After `tx.Transaction(...)`, it is the error of the rollback, because GORM keeps that in `tx`. After `tx.WithContext(ctx).Transaction(...)`, it is `sql.ErrTxDone`.
-- `tx.RollbackTo` returns an error that contains `the whole transaction is rolled back`. After a commit or a rollback, it returns `sql.ErrTxDone`, and after a failed `db.Begin` the error of `Begin`.
+- `tx.RollbackTo` returns an error that contains `the whole transaction is rolled back`. So an explicit `RollbackTo` that the server refuses ends the transaction. After a commit or a rollback, it returns `sql.ErrTxDone`, and after a failed `db.Begin` the error of `Begin`.
+
+**When the rollback of the whole transaction fails too, or gets no answer within 30 seconds**, `tx.RollbackTo` returns an error that contains `the rollback of the whole transaction is not confirmed`. A lost connection is the usual cause. A later commit is still refused, but it is not known whether the server has undone the work. Without an answer, the connection stays in use until the driver returns, and the server can hold the locks of the transaction. The DSN parameter [`readTimeout`](API_REFERENCE.md#parameters) limits this: the driver then gives up the connection. It is off by default.
 
 In cubrid-go v0.3.0 and earlier, a nested `db.Transaction`, `SavePoint` and `RollbackTo` return `unsupported driver`. `DisableNestedTransaction: true` in `gorm.Config` turns the savepoints off: the inner work then belongs to the outer transaction.
 

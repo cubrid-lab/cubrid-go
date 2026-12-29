@@ -397,7 +397,7 @@ cubrid-go v0.3.0 and earlier drop `Limit` and `Order` on `Update` and `Delete`, 
 
 ### transaction has already been committed or rolled back, after a nested transaction
 
-The rollback to the savepoint of a nested `db.Transaction` failed, so the dialector rolled back the whole transaction. Nothing of it is stored: run it again. A usual cause is a context that ended while a statement of the nested transaction was running. See [Nested Transactions and Savepoints](GORM.md#nested-transactions-and-savepoints).
+The rollback to the savepoint of a nested `db.Transaction` failed, so the dialector rolled back the whole transaction. It is not committed: run it again. A usual cause is a context that ended while a statement of the nested transaction was running. See [Nested Transactions and Savepoints](GORM.md#nested-transactions-and-savepoints).
 
 ### BOOLEAN field stored as SMALLINT
 

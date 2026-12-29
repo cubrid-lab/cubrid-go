@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +24,8 @@ type txServer struct {
 	exec func(ctx context.Context, query string) error
 	// begin is the error of BEGIN.
 	begin error
+	// rollback answers ROLLBACK. Without it, ROLLBACK succeeds.
+	rollback func() error
 }
 
 func (s *txServer) record(query string) {
@@ -46,7 +49,13 @@ func (c txConn) Prepare(query string) (driver.Stmt, error) { return txStmt{c, qu
 func (c txConn) Close() error                              { return nil }
 func (c txConn) Begin() (driver.Tx, error)                 { c.server.record("BEGIN"); return c, c.server.begin }
 func (c txConn) Commit() error                             { c.server.record("COMMIT"); return nil }
-func (c txConn) Rollback() error                           { c.server.record("ROLLBACK"); return nil }
+func (c txConn) Rollback() error {
+	c.server.record("ROLLBACK")
+	if c.server.rollback != nil {
+		return c.server.rollback()
+	}
+	return nil
+}
 func (c txConn) ExecContext(ctx context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
 	c.server.record(query)
 	if c.server.exec != nil {
@@ -127,7 +136,7 @@ func TestEndedNestedContextStillRollsBack(t *testing.T) {
 // transaction is then still there, so the outer one must not commit it.
 func TestFailedSavepointRollbackEndsTheTransaction(t *testing.T) {
 	defer func(limit time.Duration) { savepointRollbackLimit = limit }(savepointRollbackLimit)
-	savepointRollbackLimit = 10 * time.Millisecond
+	savepointRollbackLimit = 100 * time.Millisecond
 
 	isRollback := func(query string) bool { return strings.HasPrefix(query, "ROLLBACK TO") }
 	lost := false
@@ -194,6 +203,81 @@ func TestExplicitRollbackToReportsTheEndOfTheTransaction(t *testing.T) {
 	}
 	if err := tx.Session(&gorm.Session{NewDB: true}).Commit().Error; !errors.Is(err, sql.ErrTxDone) {
 		t.Errorf("commit: %v, want %v", err, sql.ErrTxDone)
+	}
+}
+
+// ROLLBACK takes no context, so a server that does not answer it could hold the
+// caller forever. The error must come in time and must not say that the
+// transaction is rolled back when nobody knows that. Nothing may be committed.
+func TestUnconfirmedRollbackOfTheTransaction(t *testing.T) {
+	defer func(limit time.Duration) { savepointRollbackLimit = limit }(savepointRollbackLimit)
+	savepointRollbackLimit = 100 * time.Millisecond
+
+	refused, failed := errors.New("refused by the server"), errors.New("rollback failed")
+	refuse := func(_ context.Context, query string) error {
+		if strings.HasPrefix(query, "ROLLBACK TO") {
+			return refused
+		}
+		return nil
+	}
+	for _, prepare := range []bool{false, true} {
+		for name, blocked := range map[string]bool{"no answer": true, "failed": false} {
+			for _, nested := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, nested %v, PrepareStmt %v", name, nested, prepare), func(t *testing.T) {
+					answer := make(chan struct{})
+					release := sync.OnceFunc(func() { close(answer) })
+					defer release()
+					defer time.AfterFunc(5*time.Second, release).Stop() // ends a test that hangs
+					server := &txServer{exec: refuse, rollback: func() error {
+						if blocked {
+							<-answer
+							return nil
+						}
+						return failed
+					}}
+					db := server.open(t, gorm.Config{PrepareStmt: prepare})
+					start := time.Now()
+					if nested {
+						_, after, outer := optionalPart(db, true)
+						if !errors.Is(after, sql.ErrTxDone) || !errors.Is(outer, sql.ErrTxDone) {
+							t.Errorf("next statement %v, outer error %v, want %v", after, outer, sql.ErrTxDone)
+						}
+					} else {
+						tx := db.Begin()
+						err := tx.RollbackTo("unknown").Error
+						if !errors.Is(err, refused) || errors.Is(err, failed) == blocked {
+							t.Errorf("error %v", err)
+						}
+						if !strings.Contains(err.Error(), "the rollback of the whole transaction is not confirmed") {
+							t.Errorf("error %v, want one that says that the rollback is not confirmed", err)
+						}
+						if err := tx.Session(&gorm.Session{NewDB: true}).Commit().Error; !errors.Is(err, sql.ErrTxDone) {
+							t.Errorf("commit: %v, want %v", err, sql.ErrTxDone)
+						}
+					}
+					if took := time.Since(start); took > 4*time.Second {
+						t.Errorf("took %v", took)
+					}
+					if got := server.log(); strings.Contains(got, "COMMIT") || !strings.HasSuffix(got, "; ROLLBACK") {
+						t.Errorf("sent %s, want no COMMIT and ROLLBACK at the end", got)
+					}
+					// The connection is held until the driver answers, and no longer.
+					pool, err := db.DB()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if inUse := pool.Stats().InUse == 1; inUse != blocked {
+						t.Errorf("connection in use before the answer: %v, want %v", inUse, blocked)
+					}
+					release()
+					for end := time.Now().Add(5 * time.Second); pool.Stats().InUse != 0; time.Sleep(time.Millisecond) {
+						if time.Now().After(end) {
+							t.Fatal("the connection is still in use after the answer")
+						}
+					}
+				})
+			}
+		}
 	}
 }
 
