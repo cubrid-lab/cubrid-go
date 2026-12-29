@@ -95,6 +95,34 @@ func TestTypeTagIntegration(t *testing.T) {
 	}
 }
 
+type liveDocument struct {
+	ID   int
+	Data string `gorm:"type:JSON"`
+}
+
+// A string field with a JSON column returns the document, and the column refuses
+// text that is not JSON.
+func TestJSONTagIntegration(t *testing.T) {
+	db := openLive(t)
+	dropLiveTables(t, db, &liveDocument{})
+	for i := 1; i <= 2; i++ {
+		if err := db.AutoMigrate(&liveDocument{}); err != nil {
+			t.Fatalf("AutoMigrate, run %d: %v", i, err)
+		}
+	}
+	row := liveDocument{Data: `{"a":1}`}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	var got liveDocument
+	if err := db.First(&got, row.ID).Error; err != nil || got != row {
+		t.Errorf("read %+v, error %v, want %+v", got, err, row)
+	}
+	if err := db.Create(&liveDocument{Data: "no JSON"}).Error; err == nil {
+		t.Error("the column accepted text that is not JSON")
+	}
+}
+
 type liveMistyped struct {
 	ID   int    `gorm:"primaryKey;autoIncrement"`
 	Body string `gorm:"type:varchar(1000)"`

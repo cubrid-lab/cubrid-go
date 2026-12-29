@@ -189,8 +189,8 @@ func (d *Dialector) DataTypeOf(field *schema.Field) string {
 		return "BLOB"
 	default:
 		// A Go type that names its own type in GormDataType. It becomes text,
-		// not a column of that name: the driver cannot read some of them, such
-		// as JSON.
+		// as in earlier releases, because the name need not be a CUBRID type,
+		// such as uuid.
 		return "VARCHAR(256)"
 	}
 }

@@ -261,7 +261,7 @@ cubrid-go v0.3.0 and earlier ignore the tag: the column became `VARCHAR(256)`, o
 |:----|:-----------------|
 | A type that CUBRID does not have, such as `text` or `bigint unsigned` | `CREATE TABLE` or `ADD COLUMN` fails with a syntax error. Use a CUBRID type, or remove the tag |
 | `DATE` on a `string` field | The field reads as `2026-01-02T00:00:00Z`, not as the text that you stored. Use `time.Time`, or `varchar(256)` to keep the text |
-| `JSON` | The driver does not decode this type yet: reading returns raw bytes without an error, and they may not be valid JSON. Use `varchar(n)` |
+| `JSON` | The column accepts only valid JSON, where the text column accepted any text |
 | `BLOB`, `CLOB`, `SET`, `MULTISET`, `SEQUENCE` | Reading a value returns an error |
 
 ---
