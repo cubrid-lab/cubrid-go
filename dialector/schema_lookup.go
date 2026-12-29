@@ -21,6 +21,15 @@ func (m *Migrator) CurrentDatabase() (name string) {
 	return name
 }
 
+// GetTables returns the names of the tables of the current user, in lower case as
+// CUBRID keeps them. Views and system tables are left out. db_class has the
+// owner on every version, unlike the views that namesArePerOwner is about.
+func (m *Migrator) GetTables() (tables []string, err error) {
+	err = m.lookup(&tables, "SELECT class_name FROM db_class "+
+		"WHERE class_type = 'CLASS' AND is_system_class = 'NO' AND owner_name = CURRENT_USER ORDER BY class_name")
+	return tables, err
+}
+
 // HasTable reports whether the table or view exists.
 func (m *Migrator) HasTable(dst interface{}) bool {
 	return m.has("HasTable", dst, func(stmt *gorm.Statement) (tableName, string, []interface{}) {
@@ -127,7 +136,7 @@ func (m *Migrator) has(method string, dst interface{},
 	return count > 0
 }
 
-// lookup reads one value into dest. It only reads, so it also runs on a handle
+// lookup reads one value, or a list of names, into dest. It only reads, so it also runs on a handle
 // that prints its changes (DryRun) or keeps the error of an earlier statement.
 func (m *Migrator) lookup(dest interface{}, sql string, args ...interface{}) error {
 	tx := m.DB.Session(&gorm.Session{})

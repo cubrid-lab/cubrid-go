@@ -114,7 +114,7 @@ func ownTagType(field *schema.Field) string {
 // created most of these columns as VARCHAR(256).
 func (m *Migrator) MigrateColumn(dst interface{}, field *schema.Field, column gorm.ColumnType) error {
 	if taggedType(field) == "" {
-		return m.Migrator.MigrateColumn(dst, field, column)
+		return m.Migrator.MigrateColumn(dst, field, columnWithDefaultOf{column, field})
 	}
 	is, want := describeColumn(column), m.DataTypeOf(field)
 	differs := differsFrom(column, want)

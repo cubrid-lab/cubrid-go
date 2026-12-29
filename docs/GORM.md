@@ -197,6 +197,7 @@ func (User) TableName() string {
 | `uniqueIndex` | Create unique index | `CREATE UNIQUE INDEX` |
 | `index` | Create index | `CREATE INDEX` |
 | `column:col_name` | Custom column name | Uses `col_name` in DDL |
+| `check:age > 0` | None: CUBRID accepts the constraint, but does not store or enforce it. Check the value in your program | `CHECK (age > 0)` in `CREATE TABLE` |
 
 ### CUBRID Type Mapping
 
@@ -292,7 +293,11 @@ db.AutoMigrate(&User{}, &Product{}, &Order{})
 **What AutoMigrate does NOT do:**
 - Delete columns
 - Change column types
+- Change the default of an existing column. It does not compare it with the `default` tag either: the driver cannot tell the default of a column
+- Add the constraint of a `check:` tag to an existing table. CUBRID does not store it, so it would be sent on each run. `AutoMigrate` logs a warning instead
 - Drop tables
+
+To change a default, do it yourself, for example `ALTER TABLE users MODIFY COLUMN active SMALLINT DEFAULT 0`.
 
 > **Note**: Outside a transaction, each statement of `AutoMigrate` commits by itself, so a run that fails midway leaves its earlier changes in place. Inside a transaction, a rollback undoes them: see [Schema Changes in a Transaction](#schema-changes-in-a-transaction).
 
@@ -698,9 +703,19 @@ if migrator.HasConstraint(&Order{}, "fk_orders_user") {
 }
 ```
 
-It finds foreign keys and unique constraints. A `check:` constraint is never found: CUBRID accepts it, but does not store it.
+It finds foreign keys and unique constraints. A `check:` constraint is never found: CUBRID accepts it, but does not store it. For the same reason, `CreateConstraint` sends nothing for it and logs a warning.
 
 > **Implementation**: Queries `db_index`, where CUBRID keeps an index with the name of the constraint
+
+### GetTables
+
+```go
+tables, err := migrator.GetTables()
+```
+
+It returns the names of the tables of the connected user, in lower case. Views, system tables and the tables of other users are left out.
+
+> **Implementation**: Queries `db_class`
 
 ### CurrentDatabase
 
