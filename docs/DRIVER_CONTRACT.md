@@ -107,17 +107,17 @@ Observed on CUBRID 11.4.7 with the driver at `c1c5353`, session time zone UTC. T
 
 | CUBRID type | Go value | Rule | Test |
 |:------------|:---------|:-----|:-----|
-| `SMALLINT`, `INTEGER`, `BIGINT` | `int64` | exact over the whole range | `TestPreparedBindingIntegration` |
-| `FLOAT`, `DOUBLE`, `MONETARY` | `float64` | `FLOAT` has 24 bits: 16777217 reads as 16777216, already rounded by the server | `TestRowCellSizesIntegration` |
+| `SMALLINT`, `INTEGER`, `BIGINT` | `int64` | exact over the whole range | `TestSmallestAndLargestValuesIntegration` |
+| `FLOAT`, `DOUBLE`, `MONETARY` | `float64` | `FLOAT` has 24 bits: 16777217 reads as 16777216, already rounded by the server | `TestSmallestAndLargestValuesIntegration`; `MONETARY`: one value in `TestRowCellSizesIntegration` |
 | `NUMERIC` | `string` | exact, all 38 digits and trailing zeros; never `float64` | `TestDirectBindingIntegration` |
-| `CHAR`, `NCHAR` | `string` | padded with spaces to the declared length, as stored | missing |
+| `CHAR`, `NCHAR` | `string` | padded with spaces to the declared length, as stored | `TestSmallestAndLargestValuesIntegration`; missing for `NCHAR` |
 | `VARCHAR`, `NCHAR VARYING` | `string` | UTF-8 as sent; an empty string is not `NULL` | `TestPreparedBindingIntegration` |
-| `BIT`, `BIT VARYING` | `[]byte` | left aligned: `B'101'` reads as `0xA0`. The bit length is not in the value | whole bytes only: `TestPreparedBindingIntegration` |
-| `ENUM` | `string` | the label, not the index | missing |
-| `JSON` | `string` | JSON text; the type name is `VARCHAR` | missing |
-| `DATE` | `time.Time`, midnight UTC | a calendar date, not an instant | `TestRowCellSizesIntegration` |
-| `TIME` | `time.Time` on 0000-01-01 UTC | only the clock fields have meaning | `TestRowCellSizesIntegration` |
-| `DATETIME`, `TIMESTAMP` | `time.Time` in UTC | the fields that the server sends. For `TIMESTAMP` these are in the session time zone, so the instant is right only when that is UTC | `TestRowCellSizesIntegration` |
+| `BIT`, `BIT VARYING` | `[]byte` | left aligned: `B'101'` reads as `0xA0`. The bit length is not in the value | `TestSmallestAndLargestValuesIntegration` |
+| `ENUM` | `string` | the label, not the index | `TestSmallestAndLargestValuesIntegration` |
+| `JSON` | `string` | JSON text; the type name is `VARCHAR` | the text: `TestJSONValuesIntegration`; missing for the type name |
+| `DATE` | `time.Time`, midnight UTC | a calendar date, not an instant | `TestSmallestAndLargestValuesIntegration` |
+| `TIME` | `time.Time` on 0000-01-01 UTC | only the clock fields have meaning | `TestSmallestAndLargestValuesIntegration` |
+| `DATETIME`, `TIMESTAMP` | `time.Time` in UTC | the fields that the server sends. For `TIMESTAMP` these are in the session time zone, so the instant is right only when that is UTC | `TestSmallestAndLargestValuesIntegration`, in a UTC session only |
 | `DATETIMETZ`, `DATETIMELTZ`, `TIMESTAMPTZ`, `TIMESTAMPLTZ` | `time.Time` with its zone | the instant and the offset or region | `TestIntegrationTimeZoneTypes` |
 | zero date (`0000-00-00`) in any type above that has a date | error that names the column | `time.Time` has no such value, and its own zero value is a valid CUBRID date. `NULLIF(column, DATE'0000-00-00')` reads it as `NULL` | `TestZeroDateIntegration` |
 | `BLOB`, `CLOB` | error | never the locator. `BLOB_TO_BIT` and `CLOB_TO_CHAR` read the content | `TestIntegrationLOBScanFailsAndConversionWorks` |
@@ -175,12 +175,12 @@ A test counts as evidence for a server version only if it ran SQL on that versio
 | Area | Case and expected result | State | Release |
 |:-----|:-------------------------|:------|:--------|
 | Run guard | at least one integration test passed, none skipped | in CI and in the release preflight | blocks |
-| Statements | insert, update, delete, select with bound values; `RowsAffected` equals the rows changed | partly live: `RowsAffected` is asserted for `INSERT` only. `TestDatabaseSQLIntegration` logs the count of its `UPDATE` and `DELETE` | blocks |
+| Statements | insert, update, delete, select with bound values; `RowsAffected` equals the rows changed | live: `TestRowsAffectedIntegration` | blocks |
 | Prepared handles | reuse with other values; two open result sets; close while rows are open | live | blocks |
-| Values | every row of section 4 as a round trip, with `NULL`, the smallest and the largest value | partly live | blocks for wrong values, warns for a documented error |
-| Transactions | rollback hides the rows from a second session; commit shows them; isolation level is restored | partly live: no test makes a second session look after `Tx.Rollback` or `Tx.Commit`; the checks query through the same pool | blocks |
+| Values | every row of section 4 as a round trip, with `NULL`, the smallest and the largest value | partly live: `TestSmallestAndLargestValuesIntegration` and `TestJSONValuesIntegration`. Missing: `NCHAR`; the limits of `MONETARY`, `TIMESTAMPLTZ` and `DATETIMELTZ`; `NULL` in LOB and collection columns; a session time zone other than UTC; strings near the size limit | blocks for wrong values, warns for a documented error |
+| Transactions | rollback hides the rows from a second session; commit shows them; isolation level is restored | live: `TestTransactionEndSeenByAnotherSessionIntegration`, `TestBeginTxIsolationIntegration` | blocks |
 | `CALL` and `EVALUATE` | the value is returned; with autocommit the work is committed, in a transaction a rollback undoes it | live | blocks |
-| Server error in a transaction | the statement fails, earlier work can still be committed or rolled back | missing | blocks |
+| Server error in a transaction | the statement fails, earlier work can still be committed or rolled back | live: `TestServerErrorInTransactionIntegration` | blocks |
 | CAS killed inside a transaction | the next call fails, nothing of the transaction is visible, the pool recovers | missing | blocks |
 | Broker restart while goroutines work | no wrong result; only errors from section 3 | fake server only | blocks |
 | `INSERT` sent, reply lost | the error says "outcome unknown"; a unique marker shows 0 or 1 rows, never 2 | fake server only | blocks |
