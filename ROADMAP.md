@@ -51,7 +51,7 @@ Open correctness PRs (#103, #123, #131, #132) are reviewed first; their issues s
 
 | Item | Issue |
 | --- | --- |
-| Separate the GORM dialector from the root module; narrow the public API only through deprecation and a reviewed migration, without silently breaking exported symbols | [#112](https://github.com/cubrid-lab/cubrid-go/issues/112) |
+| Separate the GORM dialector from the root module; narrow the public API only through deprecation and a reviewed migration; the exported protocol code is internal during 0.x and changes with a line in the release notes | [#112](https://github.com/cubrid-lab/cubrid-go/issues/112) |
 | Verify current Go module imports and the legacy-path migration | [#71](https://github.com/cubrid-lab/cubrid-go/issues/71) |
 
 This track can proceed independently of tracks 2 and 3 once compatibility has been reviewed.
