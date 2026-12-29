@@ -113,22 +113,16 @@ func (d *Dialector) BindVarTo(writer clause.Writer, stmt *gorm.Statement, v inte
 	_ = writer.WriteByte('?')
 }
 
-// QuoteTo writes a CUBRID-quoted identifier using double-quotes.
+// QuoteTo writes a CUBRID-quoted identifier using double-quotes. A dot stands
+// between an owner and a table, or between a table and a column, so the parts
+// are quoted one by one.
 func (d *Dialector) QuoteTo(writer clause.Writer, str string) {
-	_ = writer.WriteByte('"')
-	if strings.Contains(str, `"`) {
-		// Escape embedded double-quotes.
-		parts := strings.Split(str, `"`)
-		for i, p := range parts {
-			if i > 0 {
-				_, _ = writer.WriteString(`""`)
-			}
-			_, _ = writer.WriteString(p)
+	for i, part := range strings.Split(str, ".") {
+		if i > 0 {
+			_ = writer.WriteByte('.')
 		}
-	} else {
-		_, _ = writer.WriteString(str)
+		_, _ = writer.WriteString(`"` + strings.ReplaceAll(part, `"`, `""`) + `"`)
 	}
-	_ = writer.WriteByte('"')
 }
 
 // Explain returns the SQL with arguments interpolated (for logging/debugging).
