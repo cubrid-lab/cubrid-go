@@ -39,6 +39,20 @@ func migrateLogged(t *testing.T, db *gorm.DB, models ...interface{}) []string {
 	return sent
 }
 
+// listedTables returns the tables that GetTables lists.
+func listedTables(t *testing.T, m gorm.Migrator) map[string]bool {
+	t.Helper()
+	names, err := m.GetTables()
+	if err != nil {
+		t.Fatalf("GetTables: %v", err)
+	}
+	found := map[string]bool{}
+	for _, name := range names {
+		found[name] = true
+	}
+	return found
+}
+
 type liveLookupParent struct {
 	ID       int
 	Children []liveLookupChild
@@ -164,5 +178,8 @@ func TestSchemaLookupOwnerIntegration(t *testing.T) {
 	}
 	if !m.HasTable(liveOwnedTable) || m.HasTable(prefix+"owned") || m.HasTable(user+"."+own) {
 		t.Errorf("a table was found under the wrong owner, or not under %s", user)
+	}
+	if found := listedTables(t, m); !found[own] || found[prefix+"owned"] {
+		t.Errorf("GetTables: %v, want %s and not the table of %s", found, own, user)
 	}
 }

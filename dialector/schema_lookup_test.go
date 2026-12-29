@@ -23,6 +23,7 @@ type catalogServer struct {
 	version string
 	objects map[string]bool
 	columns []string // of each table: name and type
+	tables  []string // the answer to a query for the names in db_class
 	fail    error
 	queries []string
 	args    [][]string
@@ -56,6 +57,9 @@ func (c catalogConn) QueryContext(_ context.Context, query string, named []drive
 	s.queries, s.args = append(s.queries, query), append(s.args, args)
 	if s.fail != nil {
 		return nil, s.fail
+	}
+	if strings.HasPrefix(query, "SELECT class_name FROM db_class ") {
+		return &nameRows{names: s.tables}, nil
 	}
 	view := catalogView.FindStringSubmatch(query)
 	if view == nil {
@@ -92,15 +96,32 @@ func (r *catalogRows) ColumnTypeDatabaseTypeName(i int) string {
 	return strings.TrimPrefix(r.columns[i], strings.Fields(r.columns[i])[0]+" ")
 }
 
-// errorLog records what GORM would log as an error.
+// nameRows is a result with one name in each row.
+type nameRows struct{ names []string }
+
+func (r *nameRows) Columns() []string { return []string{"class_name"} }
+func (r *nameRows) Close() error      { return nil }
+func (r *nameRows) Next(dest []driver.Value) error {
+	if len(r.names) == 0 {
+		return io.EOF
+	}
+	dest[0], r.names = r.names[0], r.names[1:]
+	return nil
+}
+
+// errorLog records what GORM would log as an error and as a warning.
 type errorLog struct {
 	logger.Interface
-	lines []string
+	lines    []string
+	warnings []string
 }
 
 func (l *errorLog) LogMode(logger.LogLevel) logger.Interface { return l }
 func (l *errorLog) Error(_ context.Context, format string, args ...interface{}) {
 	l.lines = append(l.lines, fmt.Sprintf(format, args...))
+}
+func (l *errorLog) Warn(_ context.Context, format string, args ...interface{}) {
+	l.warnings = append(l.warnings, fmt.Sprintf(format, args...))
 }
 
 func (s *catalogServer) open(t *testing.T) (*gorm.DB, *errorLog) {
