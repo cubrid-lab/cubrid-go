@@ -290,7 +290,7 @@ db.AutoMigrate(&User{}, &Product{}, &Order{})
 - Change column types
 - Drop tables
 
-> **Note**: CUBRID DDL statements auto-commit. AutoMigrate cannot be rolled back.
+> **Note**: Outside a transaction, each statement of `AutoMigrate` commits by itself, so a run that fails midway leaves its earlier changes in place. Inside a transaction, a rollback undoes them: see [Schema Changes in a Transaction](#schema-changes-in-a-transaction).
 
 ### Columns created without their type tag
 
@@ -713,16 +713,20 @@ db.Delete(&User{}, ids)
 
 An update with `Limit` still saves the associations of every model in the slice that you pass, also of rows that the limit leaves out. Add `Omit(clause.Associations)` when the slice can hold more models than the limit.
 
-### DDL Auto-Commits
+### Schema Changes in a Transaction
 
-All DDL operations (CREATE TABLE, ALTER TABLE, DROP TABLE) are automatically committed by CUBRID. They cannot be rolled back:
+CUBRID runs DDL inside the current transaction and does not commit it by itself. If the transaction rolls back, the schema changes are undone, together with the rows written before them:
 
 ```go
-// WARNING: This CREATE TABLE is permanent even if the transaction rolls back
-tx := db.Begin()
-tx.AutoMigrate(&NewTable{}) // Committed immediately by CUBRID
-tx.Rollback()               // Does NOT undo the CREATE TABLE
+err := db.Transaction(func(tx *gorm.DB) error {
+    if err := tx.AutoMigrate(&NewTable{}); err != nil {
+        return err
+    }
+    return tx.Create(&NewTable{Name: "first"}).Error // an error also removes the new table
+})
 ```
+
+This was tested on CUBRID 11.4 for a new table, an added column, `DROP INDEX` and `DROP TABLE`. Try other schema changes on a copy of your data first.
 
 ### Identifier Quoting
 

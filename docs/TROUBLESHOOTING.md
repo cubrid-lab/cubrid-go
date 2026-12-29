@@ -19,7 +19,7 @@ Common issues and solutions when using cubrid-go.
   - [Numeric precision loss](#numeric-precision-loss)
 - [Date/time values are returned as time.Time (UTC)](#datetime-values-are-returned-as-timetime-utc)
 - [Transaction Issues](#transaction-issues)
-  - [DDL statements auto-commit](#ddl-statements-auto-commit)
+  - [A migration failed midway](#a-migration-failed-midway)
   - [Connection left in non-autocommit mode](#connection-left-in-non-autocommit-mode)
 - [GORM Issues](#gorm-issues)
   - [unsupported ON CONFLICT](#unsupported-on-conflict)
@@ -327,18 +327,28 @@ db.QueryRow("SELECT event_date FROM events WHERE id = 1").Scan(&eventTime)
 
 ## Transaction Issues
 
-### DDL statements auto-commit
+### A migration failed midway
 
-CUBRID automatically commits any pending transaction when a DDL statement is executed:
+Outside a transaction, each DDL statement commits by itself, so the statements before the failed one stay in effect.
+
+**Solution**: Run the migration in a transaction. CUBRID does not commit DDL by itself there, so a rollback undoes the schema changes and the rows written before them:
 
 ```go
-tx, _ := db.Begin()
-tx.Exec("INSERT INTO t (val) VALUES (?)", 1)
-tx.Exec("CREATE TABLE t2 (id INT)")  // AUTO-COMMITS everything!
-tx.Rollback()                          // Too late — the INSERT is already committed
+tx, err := db.Begin()
+if err != nil {
+    return err
+}
+defer tx.Rollback() // does nothing after a commit
+if _, err := tx.Exec("CREATE TABLE t2 (id INT)"); err != nil {
+    return err
+}
+if _, err := tx.Exec("INSERT INTO t2 (id) VALUES (?)", 1); err != nil {
+    return err // t2 is gone
+}
+return tx.Commit()
 ```
 
-**Solution**: Never mix DDL and DML in the same transaction. Run DDL operations outside transactions.
+This was tested on CUBRID 11.4 for `CREATE TABLE`, an added column, `DROP INDEX` and `DROP TABLE`.
 
 ### Connection left in non-autocommit mode
 
