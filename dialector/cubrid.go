@@ -70,12 +70,18 @@ func (d *Dialector) Initialize(db *gorm.DB) error {
 	if err := registerLinkedRows(db); err != nil {
 		return fmt.Errorf("cubrid: register linked row callbacks: %w", err)
 	}
+	if err := registerRowError(db); err != nil {
+		return fmt.Errorf("cubrid: register row error callback: %w", err)
+	}
 	if err := db.Callback().Create().Replace("gorm:create", createRowByRow(callbacks.Create(config))); err != nil {
 		return fmt.Errorf("cubrid: register create callback: %w", err)
 	}
 
 	for k, v := range d.ClauseBuilders() {
-		db.ClauseBuilders[k] = v
+		// Keep a builder that the application set in gorm.Config.
+		if _, set := db.ClauseBuilders[k]; !set {
+			db.ClauseBuilders[k] = v
+		}
 	}
 
 	return nil
@@ -85,6 +91,8 @@ func (d *Dialector) Initialize(db *gorm.DB) error {
 func (d *Dialector) ClauseBuilders() map[string]clause.ClauseBuilder {
 	return map[string]clause.ClauseBuilder{
 		"ON CONFLICT": buildOnConflictClause,
+		"LIMIT":       buildLimitClause,
+		"FOR":         buildLockingClause,
 		"INSERT": func(c clause.Clause, builder clause.Builder) {
 			c.Build(builder)
 		},

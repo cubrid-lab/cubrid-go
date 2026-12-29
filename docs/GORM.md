@@ -27,9 +27,11 @@ Complete guide for using CUBRID with [GORM](https://gorm.io), Go's most popular 
 - [Querying](#querying)
   - [Where Conditions](#where-conditions)
   - [Order, Limit, Offset](#order-limit-offset)
+  - [Row Locks](#row-locks)
   - [Joins](#joins)
   - [Raw SQL](#raw-sql)
   - [Aggregations](#aggregations)
+  - [Own Clause Builders](#own-clause-builders)
 - [Schema Inspection](#schema-inspection)
 - [CUBRID-Specific Notes](#cubrid-specific-notes)
 - [Complete Example](#complete-example)
@@ -470,9 +472,31 @@ db.Order("age DESC, name ASC").Find(&users)
 // Limit and offset (pagination)
 db.Offset(20).Limit(10).Find(&users) // Page 3, 10 per page
 
+// Offset without a limit: all rows after the first 20
+db.Order("id").Offset(20).Find(&users)
+
 // Distinct
 db.Distinct("nation_code").Find(&athletes)
 ```
+
+CUBRID has no `OFFSET` without a row count. For `Offset(20)` alone, the dialector sends `LIMIT 9223372036854775787 OFFSET 20`: the largest row count for which the sum is still a `BIGINT`.
+
+### Row Locks
+
+```go
+db.Transaction(func(tx *gorm.DB) error {
+    var account Account
+    // SELECT ... FOR UPDATE
+    if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&account, 1).Error; err != nil {
+        return err
+    }
+    return tx.Model(&account).Update("balance", account.Balance-10).Error
+})
+```
+
+CUBRID has only `FOR UPDATE` and `FOR UPDATE OF table`. To lock the rows of one table in a join, set `Table: clause.Table{Name: "users"}`, or write the table into the strength: `Strength: "UPDATE OF users"`.
+
+`FOR SHARE`, `NOWAIT`, `SKIP LOCKED` and any other strength return an error that starts with `cubrid: unsupported locking clause`, and the query is not sent. `Row()` has no error to return, so there `Scan` and `Err` of the row return it. In a subquery, such a lock stays in the SQL, so the server refuses the outer query.
 
 ### Joins
 
@@ -525,6 +549,10 @@ db.Model(&Athlete{}).
     Having("COUNT(*) > ?", 10).
     Scan(&stats)
 ```
+
+### Own Clause Builders
+
+The dialector renders the `LIMIT`, `FOR`, `ON CONFLICT` and `INSERT` clauses itself. A builder that you set for one of them in `gorm.Config.ClauseBuilders` is used instead. Then the rules in this guide for that clause no longer apply.
 
 ---
 
