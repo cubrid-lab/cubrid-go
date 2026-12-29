@@ -24,6 +24,8 @@ Complete guide for using CUBRID with [GORM](https://gorm.io), Go's most popular 
   - [Update](#update)
   - [Delete](#delete)
 - [Transactions](#transactions)
+  - [Nested Transactions and Savepoints](#nested-transactions-and-savepoints)
+- [Constraint Errors](#constraint-errors)
 - [Querying](#querying)
   - [Where Conditions](#where-conditions)
   - [Order, Limit, Offset](#order-limit-offset)
@@ -434,6 +436,81 @@ tx.Commit()
 ```
 
 Passing `*sql.TxOptions` to a top-level `db.Transaction` or to `db.Begin` honors `Isolation: sql.LevelReadCommitted` and `sql.LevelRepeatableRead` for that transaction; `ReadOnly: true` or any other non-default `Isolation` (including `sql.LevelSerializable`) returns an error (a nested `db.Transaction` uses a savepoint and ignores the options). See [`sql.TxOptions`](API_REFERENCE.md) in the API reference. Without options, transactions run at the session's isolation level.
+
+### Nested Transactions and Savepoints
+
+A `db.Transaction` inside another one uses a savepoint. If the inner function returns an error, only its own work is undone, and the outer transaction can go on:
+
+```go
+db.Transaction(func(tx *gorm.DB) error {
+    if err := tx.Create(&order).Error; err != nil {
+        return err
+    }
+    // SAVEPOINT sp...; on an error ROLLBACK TO SAVEPOINT sp...
+    if err := tx.Transaction(func(nested *gorm.DB) error {
+        return nested.Create(&coupon).Error
+    }); err != nil {
+        log.Print("order saved without the coupon: ", err)
+    }
+    return nil
+})
+```
+
+You can also set savepoints yourself, inside a transaction:
+
+```go
+tx.SavePoint("before_import")
+// ...
+tx.RollbackTo("before_import")
+```
+
+The name can have letters `A` to `Z`, digits and underscores, and does not start with a digit. Any other name returns an error and is not sent.
+
+**When the context of the nested transaction ends.** The rollback to the savepoint is still sent, and it may go on for up to 30 seconds after the end of the context:
+
+```go
+ctx, cancel := context.WithTimeout(ctx, time.Second)
+defer cancel()
+err := tx.WithContext(ctx).Transaction(func(nested *gorm.DB) error {
+    // work that the outer transaction can do without
+})
+```
+
+- If the context ends between two statements, only the nested work is undone, and the outer transaction can go on.
+- If it ends **while a statement runs**, the driver gives up the connection, because it cannot know whether the server ran the statement. Then the whole transaction is lost, also its outer part.
+
+**When the rollback to a savepoint fails**, for example because the connection is lost or no savepoint has this name, the dialector rolls back the whole transaction. Otherwise the outer transaction would commit work that was meant to be undone. GORM does not return the error of the rollback in a nested `db.Transaction`. What you see then:
+
+- The commit of the outer transaction returns an error, and `errors.Is` finds `sql.ErrTxDone` in it (`sql: transaction has already been committed or rolled back`).
+- Later statements on the outer transaction return an error too. After `tx.Transaction(...)`, it is the error of the rollback, because GORM keeps that in `tx`. After `tx.WithContext(ctx).Transaction(...)`, it is `sql.ErrTxDone`.
+- `tx.RollbackTo` returns an error that contains `the whole transaction is rolled back`. So an explicit `RollbackTo` that the server refuses ends the transaction. After a commit or a rollback, it returns `sql.ErrTxDone`, and after a failed `db.Begin` the error of `Begin`.
+
+**When the rollback of the whole transaction fails too, or gets no answer within 30 seconds**, `tx.RollbackTo` returns an error that contains `the rollback of the whole transaction is not confirmed`. A lost connection is the usual cause. A later commit is still refused (by `database/sql`; a connection pool of your own must do that itself), but it is not known whether the server has undone the work. Without an answer, the connection stays in use until the driver returns, and the server can hold the locks of the transaction. The DSN parameter [`readTimeout`](API_REFERENCE.md#parameters) limits this: the driver then gives up the connection. It is off by default.
+
+In cubrid-go v0.3.0 and earlier, a nested `db.Transaction`, `SavePoint` and `RollbackTo` return `unsupported driver`. `DisableNestedTransaction: true` in `gorm.Config` turns the savepoints off: the inner work then belongs to the outer transaction.
+
+---
+
+## Constraint Errors
+
+Set `TranslateError: true` to get GORM's own errors for a violated key:
+
+```go
+db, err := gorm.Open(cubrid.Open(dsn), &gorm.Config{TranslateError: true})
+
+err = db.Create(&User{Email: "alice@example.com"}).Error
+if errors.Is(err, gorm.ErrDuplicatedKey) {
+    // this email is already there
+}
+```
+
+| Violation | Error |
+|:----------|:------|
+| Primary key or unique key | `gorm.ErrDuplicatedKey` |
+| Foreign key: the parent row is missing, or a child row still uses the row | `gorm.ErrForeignKeyViolated` |
+| Anything else, also `NOT NULL` | the driver's error, unchanged |
+
+The code of the server decides, not its message. The driver's error stays inside the translated one, so `errors.As` with `*cubrid.IntegrityError` or `*cubrid.CubridError` (from `github.com/cubrid-lab/cubrid-go`) still finds it. Without `TranslateError`, you get the driver's error as it is.
 
 ---
 
