@@ -183,3 +183,78 @@ func TestKeysThatReferToEachOther(t *testing.T) {
 		}
 	}
 }
+
+type wordyUser struct {
+	ID    string      `gorm:"type:varchar(20) NOT NULL DEFAULT 'none' COMMENT 'it''s UNIQUE';primaryKey"`
+	Code  string      `gorm:"type:varchar(30) not null\tunique"`
+	Kind  string      `gorm:"type:ENUM('NOT NULL', 'DEFAULT', 'it''s') NULL"`
+	Serie int64       `gorm:"type:numeric(9,0) Primary Key"`
+	Name  string      `gorm:"type:varchar(40) COLLATE utf8_en_ci CONSTRAINT u UNIQUE"`
+	Stamp string      `gorm:"type:timestamp with time zone DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"`
+	Notes []wordyNote `gorm:"polymorphic:Owner"`
+	Teams []wordyTeam `gorm:"many2many:wordy_user_teams"`
+}
+
+type wordyTeam struct {
+	ID int64 `gorm:"type:INTEGER AUTO_INCREMENT(10, 5) UNIQUE;primaryKey"`
+}
+
+type wordyNote struct {
+	ID        int
+	OwnerID   string
+	OwnerType string
+}
+
+type wordyPet struct {
+	ID         int
+	OwnerID    string
+	Owner      *wordyUser
+	BuyerCode  *string
+	Buyer      *wordyUser `gorm:"foreignKey:BuyerCode;references:Code"`
+	OwnerKind  string
+	KindOf     *wordyUser `gorm:"foreignKey:OwnerKind;references:Kind"`
+	OwnerSerie int64
+	SerieOf    *wordyUser `gorm:"foreignKey:OwnerSerie;references:Serie"`
+	OwnerName  string
+	NameOf     *wordyUser `gorm:"foreignKey:OwnerName;references:Name"`
+	OwnerStamp string
+	StampOf    *wordyUser `gorm:"foreignKey:OwnerStamp;references:Stamp"`
+}
+
+// A type tag can hold more than the type. NOT NULL, UNIQUE and the like are
+// rules for the key. In the foreign key, they would refuse a second pet of the
+// same user, or a pet without one.
+func TestForeignKeyGetsOnlyTheTypeFromTheTag(t *testing.T) {
+	db := openPool(t, &recordingPool{}, gorm.Config{})
+	parse := func(model interface{}) *schema.Schema {
+		stmt := &gorm.Statement{DB: db}
+		if err := stmt.Parse(model); err != nil {
+			t.Fatal(err)
+		}
+		return stmt.Schema
+	}
+	user, pet, note := parse(&wordyUser{}), parse(&wordyPet{}), parse(&wordyNote{})
+	teams := user.Relationships.Relations["Teams"].JoinTable
+	for _, tc := range []struct {
+		schema *schema.Schema
+		column string
+		want   string
+	}{
+		{pet, "owner_id", "varchar(20)"},
+		{pet, "buyer_code", "varchar(30)"},
+		{pet, "owner_kind", "ENUM('NOT NULL', 'DEFAULT', 'it''s')"},
+		{pet, "owner_serie", "numeric(9,0)"},
+		{pet, "owner_name", "varchar(40) COLLATE utf8_en_ci"},
+		{pet, "owner_stamp", "timestamp with time zone"},
+		{note, "owner_id", "varchar(20)"},
+		{teams, "wordy_user_id", "varchar(20)"},
+		{teams, "wordy_team_id", "INTEGER"},
+		// The key keeps what its tag says.
+		{user, "id", "varchar(20) NOT NULL DEFAULT 'none' COMMENT 'it''s UNIQUE'"},
+		{user, "code", "varchar(30) not null\tunique"},
+	} {
+		if got := (&Dialector{}).DataTypeOf(tc.schema.LookUpField(tc.column)); got != tc.want {
+			t.Errorf("%s.%s: %s, want %s", tc.schema.Table, tc.column, got, tc.want)
+		}
+	}
+}

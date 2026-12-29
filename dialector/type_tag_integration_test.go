@@ -250,3 +250,72 @@ func TestNewForeignKeyToOldKeyIntegration(t *testing.T) {
 		t.Errorf("with the old type in the tag: %v", err)
 	}
 }
+
+type liveWordyOwner struct {
+	ID string `gorm:"type:varchar(20) NOT NULL DEFAULT 'none' COMMENT 'the key';primaryKey"`
+}
+
+type liveWordyPet struct {
+	ID               int
+	LiveWordyOwnerID *string
+	LiveWordyOwner   *liveWordyOwner
+}
+
+// NOT NULL and the like in the type tag of a key do not reach the foreign key:
+// an owner can have two pets, and a pet can have no owner.
+func TestForeignKeyToKeyWithRulesInTheTagIntegration(t *testing.T) {
+	db := openLive(t)
+	dropLiveTables(t, db, &liveWordyPet{}, &liveWordyOwner{})
+	if err := db.AutoMigrate(&liveWordyOwner{}, &liveWordyPet{}); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+	owner := &liveWordyOwner{ID: "a"}
+	if err := db.Create(owner).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []*string{&owner.ID, &owner.ID, nil} {
+		if err := db.Create(&liveWordyPet{LiveWordyOwnerID: id}).Error; err != nil {
+			t.Errorf("a pet of %v: %v", id, err)
+		}
+	}
+	var owned int64
+	if err := db.Model(&liveWordyPet{}).Where("live_wordy_owner_id = ?", "a").Count(&owned).Error; err != nil || owned != 2 {
+		t.Errorf("owned pets %d, error %v, want 2", owned, err)
+	}
+}
+
+type liveRolledBack struct {
+	ID   int
+	Name string
+}
+
+// CUBRID does not commit DDL by itself: a rollback removes the new table, and
+// also a row that was written before it.
+func TestAutoMigrateRollbackIntegration(t *testing.T) {
+	db := openLive(t)
+	createLiveTable(t, db, &liveMistyped{}, "id BIGINT AUTO_INCREMENT PRIMARY KEY, body VARCHAR(1000)")
+	dropLiveTables(t, db, &liveRolledBack{})
+	undo := errors.New("undo")
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&liveMistyped{Body: "before"}).Error; err != nil {
+			return err
+		}
+		if err := tx.AutoMigrate(&liveRolledBack{}); err != nil {
+			return err
+		}
+		if err := tx.Create(&liveRolledBack{Name: "after"}).Error; err != nil {
+			return err
+		}
+		return undo
+	})
+	if err != undo {
+		t.Fatal(err)
+	}
+	if db.Migrator().HasTable(&liveRolledBack{}) {
+		t.Error("the new table is still there after the rollback")
+	}
+	var rows int64
+	if err := db.Model(&liveMistyped{}).Count(&rows).Error; err != nil || rows != 0 {
+		t.Errorf("rows %d, error %v, want 0", rows, err)
+	}
+}

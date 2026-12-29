@@ -237,6 +237,7 @@ type Event struct {
 
 - Write the length, precision and scale inside the type. The tags `size`, `precision` and `scale` do not change a tagged type, so `type:numeric;precision:10;scale:2` sends `numeric`, which has no decimal places on CUBRID.
 - GORM reads the words `bool`, `int`, `uint`, `float`, `string`, `time` and `bytes`, in upper or lower case, as **its own** type names. They are mapped with the table above: `type:STRING` gives `VARCHAR(256)`, `type:TIME` gives `DATETIME`, and `type:INT` on an `int64` field gives `BIGINT`. For CUBRID's `STRING`, use `size:1073741823`. For `INT`, write `type:INTEGER`. For `TIME`, use a Go type with GORM's `GormDBDataType` method.
+- **Only the type belongs in the tag.** For the rest, use GORM's own tags, such as `not null`, `unique` and `default`. A foreign key takes the type from the tag of its key, and leaves out everything from the first word such as `NOT NULL`, `UNIQUE`, `DEFAULT` or `COMMENT` on.
 - A Go type that names its type only in GORM's `GormDataType` method, without a tag, becomes `VARCHAR(256)`. Add a tag to choose the type.
 - The driver cannot read every CUBRID type yet. See [the type list](../README.md#cubrid--go-results).
 - **A foreign key gets the type of the key that it refers to**, because CUBRID refuses two different types there. So you write the tag only at the key. A type tag at the foreign key itself has no effect. This also holds for the columns of a `many2many` table and for a polymorphic ID:

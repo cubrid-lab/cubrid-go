@@ -36,7 +36,7 @@ func tagOrKeyType(field *schema.Field, seen []*schema.Field) string {
 	keys := referredKeys(field)
 	for _, key := range keys {
 		if sqlType := tagOrKeyType(key, append(seen, field)); sqlType != "" {
-			return keyOnly.ReplaceAllString(sqlType, "")
+			return typeOnly(sqlType)
 		}
 	}
 	if len(keys) > 0 {
@@ -45,9 +45,16 @@ func tagOrKeyType(field *schema.Field, seen []*schema.Field) string {
 	return ownTagType(field)
 }
 
-// keyOnly matches what a type tag can say about a key, but not about the
-// foreign keys that refer to it.
-var keyOnly = regexp.MustCompile(`(?i)\s+(AUTO_INCREMENT(\s*\([^)]*\))?|PRIMARY\s+KEY)`)
+// typeOnly returns the type from a type tag without what follows it, such as NOT
+// NULL, UNIQUE, DEFAULT or COMMENT. These say something about the key, but not
+// about the foreign keys that refer to it.
+func typeOnly(tag string) string {
+	return strings.TrimSpace(afterType.ReplaceAllString(tag, "$1"))
+}
+
+// afterType splits a type tag at the first word that cannot be part of a type.
+// Words inside quotes, as in ENUM('NOT NULL'), do not count.
+var afterType = regexp.MustCompile(`(?is)^((?:'[^']*'|[^'])*?)\b(?:AUTO_INCREMENT|NOT|NULL|UNIQUE|PRIMARY|FOREIGN|REFERENCES|CONSTRAINT|CHECK|DEFAULT|SHARED|COMMENT|ON)\b.*$`)
 
 // referredKeys returns the keys that field refers to as a foreign key, in a
 // fixed order. GORM does not note a polymorphic relation at the foreign key;
@@ -90,10 +97,13 @@ func ownTagType(field *schema.Field) string {
 		return ""
 	}
 	sqlType := string(field.DataType)
-	if sqlType != field.TagSettings["TYPE"] && field.DataType == field.GORMDataType {
+	if sqlType == field.TagSettings["TYPE"] {
+		return sqlType
+	}
+	if field.DataType == field.GORMDataType {
 		return ""
 	}
-	return sqlType
+	return typeOnly(sqlType) // GORM copied the tag of a key
 }
 
 // MigrateColumn compares an existing column with its field, for AutoMigrate. A
