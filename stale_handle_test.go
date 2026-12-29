@@ -656,10 +656,11 @@ func TestStalePreparedRowsAreNotFetchedOnNewSession(t *testing.T) {
 }
 
 // TestExecDropsInsertHandleWhenLastInsertIDReconnects covers ExecContext when
-// the CAS goes away between the INSERT and the LAST_INSERT_ID() lookup, so
-// fetchLastInsertID reconnects. The INSERT's handle belongs to the earlier
-// session and must be dropped: sending CLOSE_REQ for it on the new session
-// could close a live statement that has the same number there (#43).
+// the CAS goes away between the INSERT and the lookup of its key, so the driver
+// reconnects. The INSERT's handle belongs to the earlier session and must be
+// dropped: sending CLOSE_REQ for it on the new session could close a live
+// statement that has the same number there (#43). The new session does not know
+// the key either, so LastInsertId is an error.
 func TestExecDropsInsertHandleWhenLastInsertIDReconnects(t *testing.T) {
 	f := newFakeCAS(t)
 	f.dropAfterInsert = true
@@ -669,8 +670,12 @@ func TestExecDropsInsertHandleWhenLastInsertIDReconnects(t *testing.T) {
 	}
 	c := dc.(*conn)
 
-	if _, err := c.ExecContext(context.Background(), "INSERT INTO t (v) VALUES (1)", nil); err != nil {
+	res, err := c.ExecContext(context.Background(), "INSERT INTO t (v) VALUES (1)", nil)
+	if err != nil {
 		t.Fatalf("ExecContext: %v", err)
+	}
+	if id, err := res.LastInsertId(); !errors.Is(err, errKeySessionLost) {
+		t.Errorf("LastInsertId = %d, %v; want an error", id, err)
 	}
 	if err := c.Close(); err != nil {
 		t.Fatalf("conn Close: %v", err)
@@ -680,15 +685,8 @@ func TestExecDropsInsertHandleWhenLastInsertIDReconnects(t *testing.T) {
 	if got := sessionLog(f.entries(), "s1"); len(got) != 1 || got[0] != "s1 PREPARE_AND_EXECUTE INSERT INTO t (v) VALUES (1)" {
 		t.Fatalf("first session received %q, want only the INSERT", got)
 	}
-	// If the INSERT's handle were sent, it would show up as a second
-	// "s2 CLOSE_REQ SELECT LAST_INSERT_ID()" line: both handles are number 1,
-	// and on the new session number 1 is the LAST_INSERT_ID() query.
 	got := sessionLog(f.entries(), "s2")
-	want := []string{
-		"s2 PREPARE_AND_EXECUTE SELECT LAST_INSERT_ID()",
-		"s2 CLOSE_REQ SELECT LAST_INSERT_ID()",
-		"s2 CON_CLOSE",
-	}
+	want := []string{"s2 CON_CLOSE"}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("new session received %q, want %q", got, want)
 	}

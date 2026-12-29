@@ -66,6 +66,14 @@ type conn struct {
 	// statement opens a session at the server's default level, so
 	// checkReconnect sets it again on the new session.
 	txIsolation int32
+	// layouts holds the columns of the tables that INSERTs on this connection
+	// have used; see tableAndLastIDLocked.
+	layouts map[string]*tableLayout
+	// escapes is how the session reads a backslash in a string, as far as an
+	// INSERT needed to know; see readsEscapesLocked.
+	escapes escapeMode
+	// settings counts the calls of forgetSettings.
+	settings uint64
 	// sockMu lets the cancel watcher read socket while the request goroutine,
 	// which holds mu for the whole request, replaces it during a reconnect.
 	// socket is written only with both mu and sockMu held (see setSocket), or
@@ -119,6 +127,7 @@ func (c *conn) connect() error {
 	// Invalidate the handles of the previous session before any new socket
 	// can be used, even if this handshake fails part way.
 	c.generation++
+	c.forgetSettings()
 	// A reconnect runs inside a request: dial with the request's context, so
 	// canceling the request or reaching its deadline aborts the dial.
 	// connector.Connect passes the caller's context the same way.
@@ -599,8 +608,10 @@ func (c *conn) execSQL(sql string) (*PrepareAndExecuteResult, error) {
 	}
 	res, err := ParsePrepareAndExecute(resp, c.protoVer)
 	if err != nil {
+		c.forgetSettings()
 		return nil, c.replyErr(err)
 	}
+	c.forgetSettingsAfter(res.ResultInfos)
 	if returnsCallValue(res.StatementType) {
 		value, err := c.finishCall(res.QueryHandle, res.Columns, res.StatementType, res.ResultInfos, res.TotalTupleCount, len(res.Rows))
 		if err != nil {
@@ -803,45 +814,6 @@ func (c *conn) afterRunErr(ran, step string, err error) error {
 	return &afterRunError{fmt.Sprintf("cubrid: %s %s failed: %v", ran, step, err), err}
 }
 
-// fetchLastInsertID retrieves the last auto-generated ID via SQL.
-// It must run on the same CAS session as the INSERT; see checkReconnect.
-// It returns an error only when the lookup request fails (for example when
-// the request's context ends during it); the INSERT has then already run,
-// so callers report the error through Result.LastInsertId, not Exec.
-func (c *conn) fetchLastInsertID() (int64, error) {
-	res, err := c.execSQL("SELECT LAST_INSERT_ID()")
-	if err != nil {
-		if ctxErr := c.requestErr(); ctxErr != nil {
-			return 0, fmt.Errorf("cubrid: LAST_INSERT_ID lookup interrupted after the statement ran: %w (%v)", ctxErr, err)
-		}
-		return 0, fmt.Errorf("cubrid: LAST_INSERT_ID lookup failed after the statement ran: %w", err)
-	}
-	// FC=41 allocates a server-side query handle; close it immediately
-	// to avoid exhausting the CAS query-entry pool (default limit: 100).
-	if res.QueryHandle > 0 {
-		defer c.closeQueryHandle(res.QueryHandle, c.generation)
-	}
-	if len(res.Rows) == 0 || len(res.Rows[0]) == 0 {
-		return 0, nil
-	}
-	switch v := res.Rows[0][0].(type) {
-	case int64:
-		return v, nil
-	case string:
-		var n int64
-		for _, ch := range v {
-			if ch >= '0' && ch <= '9' {
-				n = n*10 + int64(ch-'0')
-			} else {
-				break
-			}
-		}
-		return n, nil
-	default:
-		return 0, nil
-	}
-}
-
 // ─── driver.Conn ──────────────────────────────────────────────────────────────
 
 // Prepare sends the SQL to the server (FC=2) and returns a reusable Stmt.
@@ -903,6 +875,7 @@ func (c *conn) prepareLocked(query string) (driver.Stmt, error) {
 		stmtType:    res.StatementType,
 		bindCount:   res.BindCount,
 		columns:     res.Columns,
+		settings:    c.settings,
 	}, nil
 }
 
@@ -1188,23 +1161,11 @@ func (c *conn) ExecContext(ctx context.Context, query string, args []driver.Name
 	// even if ctx ended meanwhile. Only a request whose reply was still
 	// outstanding returns ctx's error (above).
 	gen := c.generation
-
-	var affected int64
-	for _, info := range res.ResultInfos {
-		affected += int64(info.ResultCount)
-	}
-
-	var lastID int64
-	var lastIDErr error
-	if res.StatementType == StmtInsert {
-		lastID, lastIDErr = c.fetchLastInsertID()
-	}
-
-	if res.QueryHandle > 0 {
+	result, err := c.execResultLocked(gen, query, nil, res.StatementType, res.ResultInfos, nil)
+	if res.QueryHandle > 0 && err == nil {
 		c.closeQueryHandle(res.QueryHandle, gen)
 	}
-
-	return &result{lastInsertID: lastID, lastInsertIDErr: lastIDErr, rowsAffected: affected}, nil
+	return result, err
 }
 
 // ServerVersion returns the CUBRID engine version string.

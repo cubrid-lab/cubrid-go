@@ -34,6 +34,10 @@ type stmt struct {
 	// EXECUTE with them. closed, queryHandle, generation, stmtType,
 	// bindCount, columns and openRows are guarded by conn.mu.
 	openRows int
+	// settings is conn.settings at PREPARE, and escapes is how the server read
+	// the backslashes in query then, if known; see conn.readsEscapesLocked.
+	settings uint64
+	escapes  escapeMode
 }
 
 // Close releases the server-side prepared-statement handle (FC=6). A handle
@@ -123,6 +127,8 @@ func (s *stmt) ExecContext(ctx context.Context, args []driver.NamedValue) (drive
 // and a handle opened for this execution alone is still closed.
 func (s *stmt) execLocked(ctx context.Context, args []driver.Value) (driver.Result, error) {
 	var resultInfos []ResultInfo
+	var session uint64 // on which the statement ran
+	var prepared *stmt // s, if its own handle ran
 
 	switch {
 	case s.openRows > 0 && len(args) == 0:
@@ -133,8 +139,9 @@ func (s *stmt) execLocked(ctx context.Context, args []driver.Value) (driver.Resu
 		if err != nil {
 			return nil, ctxErrOr(ctx, err)
 		}
+		session = s.conn.generation
 		if paeRes.QueryHandle > 0 {
-			s.conn.closeQueryHandle(paeRes.QueryHandle, s.conn.generation)
+			s.conn.closeQueryHandle(paeRes.QueryHandle, session)
 		}
 		resultInfos = paeRes.ResultInfos
 	case s.openRows > 0:
@@ -144,29 +151,19 @@ func (s *stmt) execLocked(ctx context.Context, args []driver.Value) (driver.Resu
 		if err != nil {
 			return nil, ctxErrOr(ctx, err)
 		}
-		s.conn.closeQueryHandle(h.handle, h.generation)
+		session = h.generation
+		s.conn.closeQueryHandle(h.handle, session)
 		resultInfos = res.ResultInfos
 	default:
 		res, err := s.executeLocked(args)
 		if err != nil {
 			return nil, ctxErrOr(ctx, err)
 		}
+		session, prepared = s.generation, s
 		resultInfos = res.ResultInfos
 	}
 
-	// Retrieve last insert ID for INSERT statements.
-	var lastID int64
-	var lastIDErr error
-	if s.stmtType == StmtInsert {
-		lastID, lastIDErr = s.conn.fetchLastInsertID()
-	}
-
-	var affected int64
-	for _, info := range resultInfos {
-		affected += int64(info.ResultCount)
-	}
-
-	return &result{lastInsertID: lastID, lastInsertIDErr: lastIDErr, rowsAffected: affected}, nil
+	return s.conn.execResultLocked(session, s.query, args, s.stmtType, resultInfos, prepared)
 }
 
 // ctxErrOr returns ctx's error if ctx is done, else err: a request that
@@ -250,8 +247,10 @@ func (s *stmt) executeLocked(args []driver.Value) (*ExecuteResult, error) {
 		}
 		res, err := ParseExecute(resp, s.columns, s.stmtType, s.conn.protoVer)
 		if err != nil {
+			s.conn.forgetSettings()
 			return nil, s.conn.replyErr(err)
 		}
+		s.conn.forgetSettingsAfter(res.ResultInfos)
 		if res.Columns != nil {
 			// Later fetches and executions use what the server just described.
 			s.columns, s.stmtType = res.Columns, res.StatementType
@@ -294,6 +293,7 @@ func (s *stmt) reprepareLocked() error {
 	s.stmtType = res.StatementType
 	s.bindCount = res.BindCount
 	s.columns = res.Columns
+	s.settings, s.escapes = s.conn.settings, escapesUnread
 	return nil
 }
 
@@ -352,9 +352,11 @@ func (c *conn) prepareAndExecuteBoundLocked(query string, args []driver.Value) (
 		// below is then skipped, so a CAS that stopped answering cannot hold
 		// the connection lock waiting for the CLOSE_REQ reply.
 		err = c.replyErr(err)
+		c.forgetSettings()
 		c.closeQueryHandle(h.handle, h.generation)
 		return boundHandle{}, nil, err
 	}
+	c.forgetSettingsAfter(res.ResultInfos)
 	columns, stmtType := pr.Columns, pr.StatementType
 	if res.Columns != nil {
 		columns, stmtType = res.Columns, res.StatementType
@@ -422,17 +424,11 @@ func (c *conn) execBoundLocked(ctx context.Context, query string, args []driver.
 	if err != nil {
 		return nil, ctxErrOr(ctx, err)
 	}
-	var affected int64
-	for _, info := range res.ResultInfos {
-		affected += int64(info.ResultCount)
+	result, err := c.execResultLocked(h.generation, query, args, h.prepared.StatementType, res.ResultInfos, nil)
+	if err == nil {
+		c.closeQueryHandle(h.handle, h.generation)
 	}
-	var lastID int64
-	var lastIDErr error
-	if h.prepared.StatementType == StmtInsert {
-		lastID, lastIDErr = c.fetchLastInsertID()
-	}
-	c.closeQueryHandle(h.handle, h.generation)
-	return &result{lastInsertID: lastID, lastInsertIDErr: lastIDErr, rowsAffected: affected}, nil
+	return result, err
 }
 
 // sendPrepareLocked sends PREPARE (FC=2) for query and returns the new

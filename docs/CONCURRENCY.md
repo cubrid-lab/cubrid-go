@@ -172,7 +172,12 @@ expect:
   opened for itself, the
   `LAST_INSERT_ID()` lookup), the connection is retired so the handle is not
   left on a pooled session, and a failed lookup is reported by
-  `Result.LastInsertId` rather than by `Exec`.
+  `Result.LastInsertId` rather than by `Exec`. One case differs: `Exec` of a
+  text with several statements, with autocommit on, can need a `COMMIT` of its
+  own (see [Several statements in one text](API_REFERENCE.md#several-statements-in-one-text)).
+  A cancellation before the reply to that `COMMIT` makes `Exec` return an error
+  that says that the statements ran and matches the context's error
+  (`errors.Is`).
 - Fetching more rows (`Rows.Next` when its buffered rows run out) honors the
   context the query ran with, which `database/sql` keeps watching for the
   life of the rows: if the context has already ended, no `FETCH` is sent and

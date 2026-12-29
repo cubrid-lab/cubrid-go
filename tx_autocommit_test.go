@@ -110,7 +110,7 @@ func TestTxEndRestoresDSNAutocommitThroughOpen(t *testing.T) {
 			f.mu.Lock()
 			sent := f.autoCommits
 			f.mu.Unlock()
-			// The INSERT, then the LAST_INSERT_ID() lookup after it.
+			// The INSERT, then the lookups of its key.
 			if len(sent) == 0 {
 				t.Fatalf("autocommit=%v rollback=%v: no PREPARE_AND_EXECUTE was sent", def, rollback)
 			}

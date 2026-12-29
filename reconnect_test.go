@@ -92,6 +92,7 @@ func TestExecInsertKeepsSessionForLastInsertID(t *testing.T) {
 
 	c := &conn{socket: client, autoCommit: true, protoVer: ProtoVersion}
 	c.casInfo[0] = 1
+	c.layouts = map[string]*tableLayout{"t": nil} // the server does not show its columns
 
 	replies := [][]byte{
 		outOfTran(prepareAndExecuteResponsePacket(StmtInsert, 1, 1, 0)), // INSERT
