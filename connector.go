@@ -39,6 +39,17 @@ type Config struct {
 	AutoCommit  bool
 	Timeout     time.Duration
 	ReadTimeout time.Duration
+
+	// TLS requires an encrypted connection to a broker with SSL=ON: the
+	// server's certificate chain and name are verified, TLS 1.2 is the lowest
+	// version, and there is no fallback to a plain connection.
+	TLS bool
+	// TLSCA is the path of a PEM file with the CA certificates to trust instead
+	// of the system's. NewConnector reads it once.
+	TLSCA string
+	// TLSServerName is the name or IP address that the certificate must be
+	// valid for, when it differs from Host. TLSCA and TLSServerName need TLS.
+	TLSServerName string
 }
 
 // NewConfig returns a Config with the defaults of the DSN: localhost, port
@@ -57,8 +68,8 @@ func NewConfig() Config {
 
 // String describes the target without the password.
 func (c Config) String() string {
-	return fmt.Sprintf("cubrid.Config{Host: %q, Port: %d, Database: %q, User: %q, Password: <hidden>, AutoCommit: %t, Timeout: %s, ReadTimeout: %s}",
-		c.Host, c.Port, c.Database, c.User, c.AutoCommit, c.Timeout, c.ReadTimeout)
+	return fmt.Sprintf("cubrid.Config{Host: %q, Port: %d, Database: %q, User: %q, Password: <hidden>, AutoCommit: %t, Timeout: %s, ReadTimeout: %s, TLS: %t, TLSCA: %q, TLSServerName: %q}",
+		c.Host, c.Port, c.Database, c.User, c.AutoCommit, c.Timeout, c.ReadTimeout, c.TLS, c.TLSCA, c.TLSServerName)
 }
 
 // GoString is String, for the %#v verb.
@@ -79,16 +90,23 @@ func NewConnector(cfg Config) (driver.Connector, error) {
 	case cfg.ReadTimeout < 0:
 		return nil, errors.New("cubrid: invalid readTimeout: must not be negative")
 	}
-	return &connector{cfg: config{
-		host:        cfg.Host,
-		port:        cfg.Port,
-		database:    cfg.Database,
-		user:        cfg.User,
-		password:    cfg.Password,
-		autoCommit:  cfg.AutoCommit,
-		timeout:     cfg.Timeout,
-		readTimeout: cfg.ReadTimeout,
-	}}, nil
+	parsed := config{
+		host:          cfg.Host,
+		port:          cfg.Port,
+		database:      cfg.Database,
+		user:          cfg.User,
+		password:      cfg.Password,
+		autoCommit:    cfg.AutoCommit,
+		timeout:       cfg.Timeout,
+		readTimeout:   cfg.ReadTimeout,
+		tls:           cfg.TLS,
+		tlsCA:         cfg.TLSCA,
+		tlsServerName: cfg.TLSServerName,
+	}
+	if err := parsed.setupTLS(); err != nil {
+		return nil, err
+	}
+	return &connector{cfg: parsed}, nil
 }
 
 // OpenConnector implements driver.DriverContext. sql.Open calls it, so an
@@ -112,6 +130,7 @@ func (cn *connector) String() string {
 	return "cubrid.connector{" + Config{
 		Host: cn.cfg.host, Port: cn.cfg.port, Database: cn.cfg.database, User: cn.cfg.user,
 		AutoCommit: cn.cfg.autoCommit, Timeout: cn.cfg.timeout, ReadTimeout: cn.cfg.readTimeout,
+		TLS: cn.cfg.tls, TLSCA: cn.cfg.tlsCA, TLSServerName: cn.cfg.tlsServerName,
 	}.String() + "}"
 }
 
@@ -134,6 +153,7 @@ func (cn *connector) Connect(ctx context.Context) (driver.Conn, error) {
 		password:    cn.cfg.password,
 		timeout:     cn.cfg.timeout,
 		readTimeout: cn.cfg.readTimeout,
+		tlsConfig:   cn.cfg.tlsConfig,
 		autoCommit:  cn.cfg.autoCommit,
 
 		defaultAutoCommit: cn.cfg.autoCommit,

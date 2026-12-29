@@ -1,7 +1,9 @@
 package cubrid
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"database/sql/driver"
 	"encoding/binary"
@@ -67,6 +69,10 @@ type fakeCAS struct {
 	// replay, when set, answers with a recorded session instead of the
 	// hand-built replies below; see replay_test.go.
 	replay *sessionReplay
+	// tls, set with setTLS, makes this a broker with SSL=ON: it refuses a
+	// plain client hello and serves each session over TLS. Without it, the
+	// broker refuses a TLS hello, as one with SSL=OFF does.
+	tls *tls.Config
 }
 
 func newFakeCAS(t *testing.T) *fakeCAS {
@@ -93,6 +99,18 @@ func newFakeCAS(t *testing.T) *fakeCAS {
 		}
 	}()
 	return f
+}
+
+func (f *fakeCAS) setTLS(config *tls.Config) {
+	f.mu.Lock()
+	f.tls = config
+	f.mu.Unlock()
+}
+
+func (f *fakeCAS) tlsConfig() *tls.Config {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.tls
 }
 
 func (f *fakeCAS) port() int { return f.l.Addr().(*net.TCPAddr).Port }
@@ -136,11 +154,30 @@ func (f *fakeCAS) waitFor(entry string) {
 
 func (f *fakeCAS) serve(session int, nc net.Conn) {
 	defer func() { _ = nc.Close() }()
-	if _, err := io.ReadFull(nc, make([]byte, 10)); err != nil { // ClientInfoExchange
+	hello := make([]byte, 10) // ClientInfoExchange
+	if _, err := io.ReadFull(nc, hello); err != nil {
+		return
+	}
+	if wantsTLS := bytes.HasPrefix(hello, []byte("CUBRS")); wantsTLS != (f.tlsConfig() != nil) {
+		_, _ = nc.Write(brokerReply(-1103))
 		return
 	}
 	if _, err := nc.Write([]byte{0, 0, 0, 0}); err != nil { // CAS on this socket
 		return
+	}
+	f.serveSession(session, nc)
+}
+
+// brokerReply is the broker's 4-byte answer to the client hello.
+func brokerReply(code int32) []byte {
+	return binary.BigEndian.AppendUint32(nil, uint32(code))
+}
+
+// serveSession serves a CAS session on nc, starting with the TLS handshake if
+// the broker uses TLS.
+func (f *fakeCAS) serveSession(session int, nc net.Conn) {
+	if config := f.tlsConfig(); config != nil {
+		nc = tls.Server(nc, config)
 	}
 	if _, err := io.ReadFull(nc, make([]byte, len(WriteOpenDatabase("", "", "")))); err != nil {
 		return
