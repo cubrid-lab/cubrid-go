@@ -97,7 +97,8 @@ jobs:
           set -euo pipefail
           touch evidence.md
           image="$(docker inspect --format '{{.Image}}' "$SERVICE")"
-          echo "- Image: $(docker inspect --format '{{index .RepoDigests 0}}' "$image")" >> evidence.md
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$image")"
+          echo "- Image: $digest" >> evidence.md
           cat evidence.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}

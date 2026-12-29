@@ -33,4 +33,6 @@ if GOFLAGS=-mod=readonly go list "$module/dialector" >/dev/null 2>&1; then
   exit 1
 fi
 go vet .
-echo "consumer query result: $(go run .)"
+# Assigned first: a failure inside the arguments of echo would not stop the script.
+server=$(go run .)
+echo "consumer query result: $server"
