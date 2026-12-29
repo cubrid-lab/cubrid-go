@@ -63,6 +63,10 @@ type fakeCAS struct {
 	dropAfterSetSession int
 	// setErrorSession makes that session reject SET_DB_PARAMETER.
 	setErrorSession int
+	// tracksTransactions makes a session report an open transaction after a
+	// statement without the autocommit flag, until END_TRAN, as a CAS does. If
+	// the session ends first, it logs that its work is lost.
+	tracksTransactions bool
 	// executeBodies records the body (after the function code) of every
 	// EXECUTE request, in order, so tests can check the bound values.
 	executeBodies [][]byte
@@ -213,10 +217,27 @@ func (f *fakeCAS) serveSession(session int, nc net.Conn) {
 		return handles[h-int(base)-1]
 	}
 	name := fmt.Sprintf("s%d", session)
+	inTransaction := false
+	defer func() {
+		if inTransaction {
+			f.record(name + " ROLLED BACK")
+		}
+	}()
 	for {
 		fc, body, err := readRequest(nc)
 		if err != nil {
 			return
+		}
+		if f.tracksTransactions {
+			switch fc {
+			case FuncPrepareAndExecute:
+				n := int(binary.BigEndian.Uint32(body[8:12]))
+				inTransaction = body[12+n+2*(SizeInt+SizeByte)-1] != 1
+			case FuncExecute:
+				inTransaction = !executeAutoCommits(body)
+			case FuncEndTran:
+				inTransaction = false
+			}
 		}
 		var reply []byte
 		switch fc {
@@ -318,6 +339,12 @@ func (f *fakeCAS) serveSession(session int, nc net.Conn) {
 		default:
 			f.record(fmt.Sprintf("%s FC%d", name, fc))
 			reply = simpleResponsePacket(0)
+		}
+		if f.tracksTransactions {
+			reply[SizeDataLength] = casInfoStatusOutTran
+			if inTransaction {
+				reply[SizeDataLength] = 1 // IN_TRAN
+			}
 		}
 		if f.beforeReply != nil && !f.beforeReply(fc, nc) {
 			return

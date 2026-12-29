@@ -29,8 +29,8 @@ Implementing an interface promises only what the "Contract" column says.
 | `ConnBeginTx` | exists | default, read committed and repeatable read; every other option is an error before anything is sent | accepting more levels later is additive |
 | `QueryerContext`, `ExecerContext` | exists | values are bound, never written into the SQL text | none |
 | `Pinger` | exists | one `GET_DB_VERSION` round trip; `driver.ErrBadConn` when the session is unusable | none |
-| `Validator` | exists | `false` once the session was retired | none |
-| `SessionResetter` | intended | refuse a session that is still in a transaction; no round trip otherwise | additive. Needs proof that no caller relies on a transaction left open with `autocommit=false` |
+| `Validator` | exists | `false` once the session was retired, and while it has an open transaction with autocommit off. `database/sql` asks when a caller gives the connection back, and then closes it | see `SessionResetter` |
+| `SessionResetter` | exists | the same answer as `Validator`, as `driver.ErrBadConn`, when the next caller takes the connection. Neither sends anything: both go by the `CAS_INFO` of the last reply | **changes behavior with `autocommit=false`**: work that a call on `*sql.DB` leaves open is rolled back. A program can have relied on a later `Commit` of the same session ([below](#a-session-with-an-open-transaction)) |
 | `StmtExecContext`, `StmtQueryContext` | exists | as for the connection | none |
 | `NamedValueChecker` | needs proof ([#113](https://github.com/cubrid-lab/cubrid-go/issues/113)) | would allow types that `database/sql` rejects today, for example `uint64` above the BIGINT range as an exact error, or a decimal type | could change which Go types are accepted, so it needs its own decision |
 | Named parameters (`sql.Named`) | unsupported | an error before anything is sent | none |
@@ -39,11 +39,18 @@ Implementing an interface promises only what the "Contract" column says.
 | `RowsNextResultSet` | unsupported | a text with several statements returns the first result | adding it later is additive |
 | `Result` | exists | `RowsAffected` is the server's count. `LastInsertId` is the first key that this `INSERT` generated, 0 if it generated none, and usually an error if the driver cannot tell. For a view, or a table that the user cannot read, it can be the id of an earlier `INSERT` ([rules and limits](API_REFERENCE.md#lastinsertid)) | none |
 
-`SessionResetter` is the only one worth adding on current evidence. Failure case to write first:
+### A session with an open transaction
 
-| Interface | Fails today (red) | Must hold afterwards (green) |
-|:----------|:------------------|:-----------------------------|
-| `SessionResetter` | a session with an open transaction (`autocommit=false`) returns to the pool, and the next caller continues that transaction | the next caller gets a session without an open transaction, and uncommitted work is not committed by it |
+With `autocommit=false`, every statement outside a `*sql.Tx` leaves a transaction open. Such a session does not go back to the pool: the next caller would continue the transaction, and its `Commit` would commit work that is not its own.
+
+- **The session is closed, and the server rolls its work back.** The next caller gets another session. `TestPoolDropsSessionWithOpenTransaction`, live `TestPoolDropsSessionWithOpenTransactionIntegration`.
+- **`Validator` decides, not `SessionResetter` alone.** `database/sql` calls `ResetSession` only when the next caller takes the session. Until then the transaction would hold its locks. With a full pool, a waiting caller that is handed three such sessions in a row gets `driver.ErrBadConn` as its result (`TestWaitingCallersGetNewSession` fails that way without the check in `Validator`). `ResetSession` covers a session that reports a transaction only after it went back, because a statement was closed on it.
+- **`sql.Conn` and `sql.Tx` keep their session.** `database/sql` asks only when the caller gives the connection back, so a transaction can stay open on purpose between the statements of one `sql.Conn` (`TestConnKeepsItsOpenTransaction`). `Conn.Close` with an open transaction rolls it back.
+- **Autocommit on: nothing changes.** `CAS_INFO` can report a transaction there too, for example after rows that were closed early. It holds no uncommitted work, and refusing the session would only cost a connection.
+
+This was accepted on the condition of a proof that no caller relies on a transaction left open. **There is no such proof, and there are programs that do rely on it.** With `autocommit=false` and one caller at a time, the pool hands out the same session again and again. So `db.Exec("CREATE TABLE ...")`, or GORM's `AutoMigrate`, followed by any committed transaction kept its work. Now it is rolled back, without an error. Such a program must use a `*sql.Tx`, one `sql.Conn`, or `autocommit=true`.
+
+It also costs connections: with `autocommit=false`, each statement outside a transaction, a `SELECT` too, opens a new session.
 
 ## 3. Session states and recovery
 
@@ -88,6 +95,7 @@ Every reconnect starts a new generation. A handle or cursor from an earlier gene
 | Rows from an earlier generation need another `FETCH` | the query ran before | `*OperationalError`; the rows already read stay valid | run the query again | unchanged | `TestStaleResultSetIsNotFetchedOnNewSession` |
 | Connection lost inside a transaction | statements so far are rolled back by the server | the error of the request that noticed | the application repeats the whole transaction | retired | missing as a live test |
 | Reply to `COMMIT` lost | unknown | `*OperationalError`, never success and never `ErrBadConn` | **never automatic**; check the data first | retired | `TestEndTranIsBoundedByTimeout` |
+| A session with `autocommit=false` goes back to the pool with an open transaction | yes, but not committed | none | not needed | closed; the server rolls the work back | `TestPoolDropsSessionWithOpenTransaction` |
 | `COMMIT` or `ROLLBACK` rejected | unknown | the server's error | **never automatic** | retired | `TestTxEndRejectedRetiresConn` |
 
 Two rules follow from the table and must survive any refactoring:
@@ -209,7 +217,6 @@ The release preflight ([`release-preflight.yml`](../.github/workflows/release-pr
 
 | Gap | Where |
 |:----|:------|
-| `SessionResetter`: with `autocommit=false`, an uncommitted `INSERT` was visible to the next user of the pool and was committed by that user's `Commit` | needs an issue |
 | `NamedValueChecker`: which argument types the driver accepts itself | [#113](https://github.com/cubrid-lab/cubrid-go/issues/113) |
 | Rows of the matrix in section 5 that are missing, partly live or run against a fake server only | [#72](https://github.com/cubrid-lab/cubrid-go/issues/72) |
 | Decoding collections | needs an issue |

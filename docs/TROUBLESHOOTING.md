@@ -21,6 +21,7 @@ Common issues and solutions when using cubrid-go.
 - [Transaction Issues](#transaction-issues)
   - [A migration failed midway](#a-migration-failed-midway)
   - [Connection left in non-autocommit mode](#connection-left-in-non-autocommit-mode)
+  - [A change is gone with autocommit=false](#a-change-is-gone-with-autocommitfalse)
 - [GORM Issues](#gorm-issues)
   - [unsupported ON CONFLICT](#unsupported-on-conflict)
   - [Existing row, whose primary key is not known](#existing-row-whose-primary-key-is-not-known)
@@ -353,7 +354,7 @@ This was tested on CUBRID 11.4 for `CREATE TABLE`, an added column, `DROP INDEX`
 
 ### Connection left in non-autocommit mode
 
-If a transaction is started but neither committed nor rolled back (e.g., due to a panic), the connection is returned to the pool with auto-commit disabled.
+If a transaction is started but neither committed nor rolled back (e.g., due to a panic), its connection never goes back to the pool, and the transaction keeps its locks.
 
 **Solution**: Always use `defer tx.Rollback()`:
 
@@ -367,10 +368,20 @@ tx.Commit()
 
 When a transaction ends, the connection returns to the autocommit mode its
 DSN configured. With `?autocommit=false`, statements outside a `*sql.Tx`
-therefore stay in an open transaction (holding their locks) until something
-commits or rolls back on that connection. Before this was fixed
+therefore stay in an open transaction. Before this was fixed
 ([#107](https://github.com/cubrid-lab/cubrid-go/issues/107)), such a
 connection switched to autocommit after its first transaction.
+
+### A change is gone with autocommit=false
+
+`db.Exec` succeeds, but the change is not there afterwards. With
+`?autocommit=false` nothing commits a statement outside a `*sql.Tx`. When the
+call ends, the driver closes the connection, and the server rolls the change
+back. The same happens to the tables of a GORM `AutoMigrate`.
+
+**Solution**: use a `*sql.Tx` (`db.Transaction` in GORM), or leave `autocommit`
+at its default, `true`. See
+[`autocommit=false`](API_REFERENCE.md#autocommitfalse).
 
 ---
 
