@@ -33,12 +33,14 @@ docker compose down
 
 The live tests connect to `cubrid://dba:@localhost:33000/testdb?autocommit=true` unless the
 test-only `CUBRID_GO_TEST_DSN` variable names another Go `cubrid://` URL. CI uses the default
-DSN. The JDBC-style `CUBRID_TEST_DSN` is not read by the Go integration helper. Each test creates its own
+DSN. The user of the URL needs DBA privileges, because some tests create users. The JDBC-style `CUBRID_TEST_DSN` is not read by the Go integration helper. One test makes the
+server link to itself at `localhost:33000`; set `CUBRID_GO_TEST_LINK_ADDR` to another `host:port` if
+the server reaches its own broker elsewhere. Each test creates its own
 tables named `go_test_<purpose>_<random hex>` with a plain `CREATE TABLE` and drops only those in
 `t.Cleanup`; it never drops or reuses a pre-existing table (such as a fixed `go_test_basic`), and a
 failing cleanup `DROP` fails the test.
 
-Use a disposable test DB only. Ordinary CI runs the integration tests against a single CUBRID 11.4 server (the moving `11.4` image tag; the job summary records the image digest and engine version). That is not evidence for 10.x, 11.0 or 11.2, and not comprehensive 10.2–11.4 evidence; older versions are not covered by any automated job today and are the responsibility of the planned release gate ([#63](https://github.com/cubrid-lab/cubrid-go/issues/63)). CI fails the job if no `Integration` test passes or if a top-level live test is skipped. Record actual test names/case counts, Go version, database version and skips. An integration test job that executes zero meaningful queries is not passing DB evidence. Do not infer that a healthy container alone establishes correctness.
+Use a disposable test DB only. Ordinary CI runs the integration tests against a single CUBRID 11.4 server (the moving `11.4` image tag; the job summary records the image digest and engine version). That is not evidence for 10.x, 11.0 or 11.2, and not comprehensive 10.2–11.4 evidence; no job that runs on pull requests covers the older versions. The manual workflow [`release-preflight.yml`](../.github/workflows/release-preflight.yml) runs the same live tests on 10.2, 11.0, 11.2 and 11.4 for one release candidate commit (see [RELEASE_PROCESS.md](RELEASE_PROCESS.md#3-preflight-and-merge)). CI fails the job if no `Integration` test passes or if a top-level live test is skipped. Record actual test names/case counts, Go version, database version and skips. An integration test job that executes zero meaningful queries is not passing DB evidence. Do not infer that a healthy container alone establishes correctness.
 
 ## Integration with the ORM and distribution
 

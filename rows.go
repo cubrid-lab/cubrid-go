@@ -23,6 +23,7 @@ type rows struct {
 	conn         *conn
 	queryHandle  int
 	columns      []ColumnMetaData
+	query        string // the statement's SQL; see ColumnTypeNullable
 	stmtType     int
 	totalCount   int
 	fetchedCount int
@@ -60,6 +61,10 @@ func (r *rows) Columns() []string {
 //
 // If the rows were the last ones fetching with a stmt that has been closed
 // meanwhile, Close sends that stmt's deferred CLOSE_REQ.
+//
+// If the caller stops before the last row of a query with several statements,
+// Close also commits the text, and returns the error if that fails; see
+// conn.queryTextLocked.
 func (r *rows) Close() error {
 	if r.closed {
 		return nil
@@ -71,17 +76,16 @@ func (r *rows) Close() error {
 	if r.stmt != nil {
 		r.detachStmt()
 	}
+	// CLOSE_REQ may reconnect; hold the conn mutex like every other request
+	// path, so the request and its reply are not split by another request on
+	// this connection and a reconnect cannot replace the socket under one.
+	r.conn.mu.Lock()
+	defer r.conn.mu.Unlock()
 	if r.closeHandle && r.queryHandle > 0 {
-		// CLOSE_REQ may reconnect; hold the conn mutex like every other
-		// request path, so the request and its reply are not split by another
-		// request on this connection and a reconnect cannot replace the
-		// socket under one.
-		r.conn.mu.Lock()
-		defer r.conn.mu.Unlock()
 		r.conn.closeQueryHandle(r.queryHandle, r.generation)
 		r.queryHandle = 0
 	}
-	return nil
+	return r.conn.commitTextIfReadLocked(0)
 }
 
 // detachStmt stops counting these rows as a user of their stmt's handle,
@@ -100,7 +104,31 @@ func (r *rows) detachStmt() {
 }
 
 // Next advances to the next row, fetching more from the server when needed.
+//
+// After an error other than io.EOF, database/sql closes the rows itself and
+// drops the error of Close. So if that Close would commit a query with several
+// statements (see conn.queryTextLocked), Next does it and returns both errors.
 func (r *rows) Next(dest []driver.Value) error {
+	err := r.next(dest)
+	if err == nil || err == io.EOF || !r.commitsOnClose() {
+		return err
+	}
+	if closeErr := r.Close(); closeErr != nil {
+		return errors.Join(err, closeErr)
+	}
+	return err
+}
+
+// commitsOnClose reports whether Close would send a COMMIT; see
+// conn.commitTextIfReadLocked.
+func (r *rows) commitsOnClose() bool {
+	c := r.conn
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.textUncommitted && c.autoCommit && c.openRows.Load() <= 1
+}
+
+func (r *rows) next(dest []driver.Value) error {
 	if r.closed {
 		return io.EOF
 	}
@@ -112,6 +140,11 @@ func (r *rows) Next(dest []driver.Value) error {
 
 	// Buffer exhausted; fetch more rows from the server if available.
 	if r.exhausted {
+		if returnsCallValue(r.stmtType) && r.fetchedCount < r.totalCount {
+			// The server announced a value that can no longer be read. An
+			// empty result would pass for a CALL without a value.
+			return errCallValueClosed
+		}
 		return io.EOF
 	}
 
@@ -228,6 +261,12 @@ func (r *rows) fetch() (*FetchResult, error) {
 	res, err := ParseFetch(resp, r.columns, r.stmtType)
 	if err != nil {
 		return nil, c.replyErr(err)
+	}
+	if res.TupleCount == 0 || r.fetchedCount+res.TupleCount >= r.totalCount {
+		// These were the last rows, which nothing on the server serves any more.
+		if err := c.commitTextIfReadLocked(1); err != nil {
+			return nil, err
+		}
 	}
 	return res, nil
 }

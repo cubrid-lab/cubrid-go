@@ -8,7 +8,7 @@
 
 - **Native CAS driver.** `cubrid-go` is a pure-Go CUBRID CAS driver behind `database/sql`. CUBRID server behavior, verified against a live server, is the correctness oracle.
 - **Standard-library-only core.** The root module depends only on the Go standard library, and CI fails if it requires any other module. GORM lives in its own module ([#112](https://github.com/cubrid-lab/cubrid-go/issues/112)).
-- **Separate GORM ownership.** GORM support is owned by this repository as the separate module `github.com/cubrid-lab/cubrid-go/dialector` (see [`docs/GORM.md`](docs/GORM.md)). The standalone `gorm-cubrid` repository is not pursued.
+- **Separate GORM ownership.** GORM support is owned by this repository as the separate module `github.com/cubrid-lab/cubrid-go/dialector` (see [`docs/GORM.md`](docs/GORM.md)). New GORM work happens here. The standalone [`gorm-cubrid`](https://github.com/cubrid-lab/gorm-cubrid) repository gets maintenance only (maintainer decision, 2026-12-29).
 - **Verified compatibility.** A CUBRID version or feature is described as supported only with live-server evidence for it. A passing CI run on one server version is not evidence for other versions ([#63](https://github.com/cubrid-lab/cubrid-go/issues/63)).
 - **Incremental 0.x releases.** Fixes and features ship as 0.x releases behind the release gate. There is no 1.0 target, no API freeze and no performance-parity commitment. Exported symbols and the module path are preserved; any unavoidable change goes through [`docs/RELEASE_POLICY.md`](docs/RELEASE_POLICY.md) with migration notes.
 
@@ -51,7 +51,7 @@ Open correctness PRs (#103, #123, #131, #132) are reviewed first; their issues s
 
 | Item | Issue |
 | --- | --- |
-| Separate the GORM dialector from the root module; narrow the public API only through deprecation and a reviewed migration, without silently breaking exported symbols | [#112](https://github.com/cubrid-lab/cubrid-go/issues/112) |
+| Separate the GORM dialector from the root module; narrow the public API only through deprecation and a reviewed migration; the exported protocol code is internal during 0.x and changes with a line in the release notes | [#112](https://github.com/cubrid-lab/cubrid-go/issues/112) |
 | Verify current Go module imports and the legacy-path migration | [#71](https://github.com/cubrid-lab/cubrid-go/issues/71) |
 
 This track can proceed independently of tracks 2 and 3 once compatibility has been reviewed.
@@ -64,7 +64,7 @@ This track can proceed independently of tracks 2 and 3 once compatibility has be
 | Define CUBRID value and result mapping for Go | [#70](https://github.com/cubrid-lab/cubrid-go/issues/70) |
 | Return time-zone temporal types as values, not raw wire bytes | [#108](https://github.com/cubrid-lab/cubrid-go/issues/108) |
 | `LastInsertId` without an extra round trip or a stale id | [#111](https://github.com/cubrid-lab/cubrid-go/issues/111) |
-| Opt-in broker TLS, only after broker feasibility is verified | [#143](https://github.com/cubrid-lab/cubrid-go/issues/143) |
+| Opt-in broker TLS: [options, guarantees and evidence](docs/TLS_TRANSPORT.md) | [#143](https://github.com/cubrid-lab/cubrid-go/issues/143) |
 
 ### 6. Design record
 

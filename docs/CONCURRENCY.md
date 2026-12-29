@@ -89,15 +89,15 @@ the reply. Every path that can send a request or reconnect holds it:
 
 | State | Written by | Protection |
 |:--|:--|:--|
-| `socket` | `connect` (handshake and reconnect), `checkReconnect` | `conn.mu` and `sockMu`, through `setSocket`; or before `Driver.Open` returns the connection. The cancel watcher reads it under `sockMu` only. |
+| `socket` | `connect` (handshake and reconnect), `checkReconnect` | `conn.mu` and `sockMu`, through `setSocket`; or before `connector.Connect` returns the connection. The cancel watcher reads it under `sockMu` only. |
 | `generation` (physical session number) | `connect` | `conn.mu` |
 | `casInfo` (CAS status, including in/out of transaction) | `connect`, every reply, `CHECK_CAS` | `conn.mu` |
-| `closed` | `Close`, `retireTransport`, an interrupted probe | `conn.mu`, or before `Driver.Open` returns the connection (`retireTransport` on a failed handshake) |
+| `closed` | `Close`, `retireTransport`, an interrupted probe | `conn.mu`, or before `connector.Connect` returns the connection (`retireTransport` on a failed handshake) |
 | `autoCommit` | `Begin`, `BeginTx`, `Commit`, `Rollback` | `conn.mu` |
 | `protoVer` | `connect` | `conn.mu` |
-| `reqCtx`, `reqDeadline` (running request) | start and end of `QueryContext`, `ExecContext`, `PrepareContext`, `stmt.ExecContext`, `stmt.QueryContext`, `BeginTx`, `Ping` | `conn.mu` |
+| `reqCtx`, `reqDeadline` (running request) | start and end of `QueryContext`, `ExecContext`, `PrepareContext`, `stmt.ExecContext`, `stmt.QueryContext`, `BeginTx`, `Ping`; `connector.Connect` for the dial and handshake | `conn.mu`, or before `connector.Connect` returns the connection |
 | `canceled` (sticky cancellation of the running request) | cancel watcher; cleared when the watcher stops | atomic |
-| host, port, credentials, `timeout`, `readTimeout` | `Driver.Open` | not changed after `Open` |
+| host, port, credentials, `timeout`, `readTimeout`, TLS settings | `connector.Connect` | not changed after `Connect` |
 | `stmt.closed`, `stmt.queryHandle`, `stmt.openRows` (rows that may still fetch with the statement's handle); `stmt.generation`, `stmt.stmtType`, `stmt.bindCount`, `stmt.columns` | `stmt.Close`, `stmt.Query`, `stmt.Exec` (which prepare the statement again when the server no longer has a valid plan for it), and `rows.Next`/`rows.Close` when they stop using the handle | `conn.mu` |
 | statement SQL (`query`) | `conn.Prepare` | not changed after `Prepare` |
 | `rows` buffer, offsets, `closed`, `queryHandle`, `stmt` | `rows.Next`, `rows.Close` | the caller (`database/sql` connection lock) |
@@ -113,6 +113,10 @@ none while it dials; `setSocket` gives a new socket an expired deadline if the
 request was already canceled, and every later deadline the request sets keeps
 the socket expired. The watcher is stopped and waited for before the request
 releases `conn.mu`, so it never touches the next request on the connection.
+
+`connector.Connect` starts the same watcher for the dial and handshake of a new
+connection. Nothing else can use that connection yet, so it does not take
+`conn.mu`.
 
 ### Reconnects and requests in flight
 
@@ -168,7 +172,12 @@ expect:
   opened for itself, the
   `LAST_INSERT_ID()` lookup), the connection is retired so the handle is not
   left on a pooled session, and a failed lookup is reported by
-  `Result.LastInsertId` rather than by `Exec`.
+  `Result.LastInsertId` rather than by `Exec`. One case differs: `Exec` of a
+  text with several statements, with autocommit on, can need a `COMMIT` of its
+  own (see [Several statements in one text](API_REFERENCE.md#several-statements-in-one-text)).
+  A cancellation before the reply to that `COMMIT` makes `Exec` return an error
+  that says that the statements ran and matches the context's error
+  (`errors.Is`).
 - Fetching more rows (`Rows.Next` when its buffered rows run out) honors the
   context the query ran with, which `database/sql` keeps watching for the
   life of the rows: if the context has already ended, no `FETCH` is sent and
@@ -191,7 +200,10 @@ expect:
   connection is retired. Check the data before you retry a transaction
   after such an error. Without `readTimeout` (the default), `FETCH` (without a context
   deadline) and `END_TRAN` are unbounded; set it above the slowest commit
-  or rollback you expect. Closing rows that own their handle
+  or rollback you expect. The `COMMIT` that the driver sends itself after a
+  query with several statements (see
+  [Several statements in one query](API_REFERENCE.md#several-statements-in-one-query))
+  has the same bound. Closing rows that own their handle
   (`CLOSE_REQ`) is not bounded yet.
 - A statement closed while rows from it are open keeps its server handle,
   one of the CAS's limited query entries, until those rows are closed or

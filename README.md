@@ -149,7 +149,7 @@ func main() {
 ## DSN Format
 
 ```
-cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&readTimeout=0]
+cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&readTimeout=0&tls=false]
 ```
 
 | Parameter    | Default     | Description                         |
@@ -162,6 +162,9 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&rea
 | `autocommit` | `true`      | Enable/disable auto-commit          |
 | `timeout`    | `30s`       | Timeout for connecting, the session check and the reconnect handshake ([Go duration](https://pkg.go.dev/time#ParseDuration)); `0` disables it |
 | `readTimeout` | `0` (no bound) | Wait limit for `FETCH`, `Commit` and `Rollback` replies, which take no context; set it above your slowest commit or rollback |
+| `tls`        | `false`     | `true` requires TLS with a verified certificate; never falls back to a plain connection ([details](docs/TLS_TRANSPORT.md)) |
+| `tlsCA`      | system roots | PEM file with the CA certificates to trust |
+| `tlsServerName` | the host | Name to verify in the certificate, when it differs from the host |
 
 **Examples**:
 
@@ -177,6 +180,9 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&rea
 
 // Custom timeout
 "cubrid://dba:@localhost:33000/demodb?timeout=60s"
+
+// TLS to a broker with SSL=ON, with a private CA
+"cubrid://admin:secret@db.example.com:33000/production?tls=true&tlsCA=/etc/ssl/cubrid-ca.pem"
 ```
 
 ## Connection Pooling
@@ -239,7 +245,7 @@ Measure under production-like load and adjust from there. If requests begin queu
 ### CUBRID-specific notes
 
 - The pool limit should stay below the available CUBRID broker worker capacity. Setting `MaxOpenConns` higher than the broker can actually serve only shifts contention downstream.
-- `PingContext()` is a good readiness or startup check because it fails fast when the broker is unavailable or the DSN is invalid. On an existing pooled connection it sends `GET_DB_VERSION` and honors the context's deadline and cancellation. If that connection is dead and cannot reconnect, `PingContext` returns an error matching `driver.ErrBadConn` and the connection is discarded from the pool; `database/sql` does not retry the ping, so the next call uses a new connection. A connection interrupted by a canceled or timed-out request is also discarded rather than reused.
+- `PingContext()` is a good readiness or startup check because it fails fast when the broker is unavailable (an invalid DSN is already an error of `sql.Open`). Its context also bounds the dial and the handshake of a connection that it opens itself. On an existing pooled connection it sends `GET_DB_VERSION` and honors the context's deadline and cancellation. If that connection is dead and cannot reconnect, `PingContext` returns an error matching `driver.ErrBadConn` and the connection is discarded from the pool; `database/sql` does not retry the ping, so the next call uses a new connection. A connection interrupted by a canceled or timed-out request is also discarded rather than reused.
 - If your deployment has multiple application instances, size the pool per instance, not just per service. For example, `25` open connections across `4` replicas can become `100` broker sessions.
 - Each pooled connection is one CAS session and runs one request at a time; goroutines run in parallel on different connections. `*sql.DB` is safe for concurrent use, and an automatic reconnect affects only the connection whose request triggered it. If you close a statement prepared on a `Tx` or `sql.Conn` while its `Rows` are open, the driver keeps the server handle until those rows are closed, so they still return their own rows ([#86](https://github.com/cubrid-lab/cubrid-go/issues/86)); closing `Rows` before their statement remains the simplest pattern. `QueryContext`, `ExecContext`, `PingContext`, `PrepareContext` and `Stmt.ExecContext`/`Stmt.QueryContext` honor context cancellation, and so does fetching more rows (`Rows.Next`) with the query's context. `Commit` and `Rollback` take no context; the DSN parameter `readTimeout` bounds them. See [Concurrency](docs/CONCURRENCY.md) for the full contract.
 
@@ -255,7 +261,7 @@ Measure under production-like load and adjust from there. If requests begin queu
 | GORM AutoMigrate | ✅ | Create tables, add columns |
 | Server-side cursor / lazy fetch | ✅ | Batches of 100 rows |
 | Result streaming (FETCH) | ✅ | Memory-efficient |
-| Last insert ID | ✅ | Via `SELECT LAST_INSERT_ID()` |
+| Last insert ID | ✅ | The first key that the `INSERT` itself generated ([details](docs/API_REFERENCE.md#lastinsertid)) |
 | Connection pool | ✅ | Go standard `database/sql` |
 | Connection health check (Ping) | ✅ | Via `GET_DB_VERSION` (`driver.Pinger`) |
 | LOB (BLOB/CLOB) | ❌ | Content is not read yet: reading a value returns an error ([#115](https://github.com/cubrid-lab/cubrid-go/issues/115)) |
@@ -365,9 +371,11 @@ flowchart TD
     R --> C5[types.go\nFormatValue Go to CUBRID type conversion]
     R --> C6[conn.go\nTCP connection + two-step broker handshake]
     R --> C7[stmt.go\ndatabase/sql Stmt PrepareAndExecute FC=41]
+    R --> C11[insert.go\nLastInsertId and Exec results]
     R --> C8[rows.go\ndatabase/sql Rows lazy server-side cursor FC=8]
     R --> C9[tx.go\ndatabase/sql Tx COMMIT / ROLLBACK FC=1]
     R --> C10[driver.go\nDriver registration + DSN parser]
+    R --> C11[connector.go\nConfig + Connector for sql.OpenDB]
     R --> D[dialector/ separate Go module]
     D --> D1[cubrid.go\nGORM Dialector + Migrator]
 ```
@@ -388,7 +396,8 @@ All subsequent requests use the `PREPARE_AND_EXECUTE` (function code 41) combine
 | [API Reference](docs/API_REFERENCE.md) | Complete `database/sql` driver API, DSN format, type mapping, error types, protocol details |
 | [GORM Guide](docs/GORM.md) | GORM dialector setup, models, migrations, CRUD, transactions, querying, schema inspection |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Connection, query, transaction, GORM, type, and performance issues with solutions |
-| [Driver contract](docs/DRIVER_CONTRACT.md) | Proposed, not approved: interfaces and ownership, recovery and retry rules, value mapping, verification matrix |
+| [Driver contract](docs/DRIVER_CONTRACT.md) | Interfaces and ownership, recovery and retry rules, value mapping, verification matrix |
+| [TLS](docs/TLS_TRANSPORT.md) | Encrypted connections: options, server setup, guarantees and errors |
 | [Concurrency](docs/CONCURRENCY.md) | What is safe to share between goroutines, how requests on one connection are serialized, and how reconnects interact with them |
 
 ## FAQ

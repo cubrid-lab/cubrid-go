@@ -9,6 +9,7 @@ Complete reference for the `cubrid-go` pure Go database driver.
 - [DSN Format](#dsn-format)
 - [database/sql Interface](#databasesql-interface)
   - [sql.Open](#sqlopen)
+  - [sql.OpenDB with a Config](#sqlopendb-with-a-config)
   - [db.Query / db.QueryRow](#dbquery--dbqueryrow)
   - [db.Exec](#dbexec)
   - [db.Prepare](#dbprepare)
@@ -22,6 +23,8 @@ Complete reference for the `cubrid-go` pure Go database driver.
 - [Error Types](#error-types)
 - [Server Version](#server-version)
 - [Result Interface](#result-interface)
+- [Protocol Details](#protocol-details)
+  - [Exported Protocol Code](#exported-protocol-code)
 
 ---
 
@@ -53,7 +56,7 @@ The registered driver name is `"cubrid"`.
 ## DSN Format
 
 ```
-cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&readTimeout=0]
+cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&readTimeout=0&tls=false]
 ```
 
 ### Parameters
@@ -68,6 +71,9 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&rea
 | `autocommit` | `bool`     | `true`      | Enable auto-commit mode                                |
 | `timeout`    | `duration` | `30s`       | Connection timeout ([Go duration](https://pkg.go.dev/time#ParseDuration) format). Also bounds the session check before a request, the handshake when the connection reconnects and the isolation-level restore after a transaction; `0` disables the bound |
 | `readTimeout` | `duration` | `0` (no bound) | How long to wait for the reply to a request that takes no context: each request for more rows (`FETCH`), `Commit` and `Rollback`. Like the read timeout of other Go database drivers it is off by default; set it above your slowest commit or rollback, because a reply that does not arrive in time retires the connection and leaves the outcome unknown |
+| `tls` | `bool` | `false` | `true` requires TLS 1.2 or newer to a broker with `SSL=ON`. The certificate chain and the host name are verified, and the driver never falls back to a plain connection. See [TLS](TLS_TRANSPORT.md) |
+| `tlsCA` | `string` | the system's roots | Path of a PEM file with the CA certificates to trust instead. Needs `tls=true`; read once, when the DSN is parsed |
+| `tlsServerName` | `string` | `host` | Name or IP address that the certificate must be valid for. Needs `tls=true` |
 
 ### DSN Examples
 
@@ -87,8 +93,11 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&rea
 // Custom timeout
 "cubrid://dba@localhost:33000/demodb?timeout=10s"
 
-// All options combined
+// Several options combined
 "cubrid://admin:pass@db.example.com:33000/mydb?autocommit=false&timeout=60s"
+
+// TLS, with a private CA
+"cubrid://admin:pass@db.example.com:33000/mydb?tls=true&tlsCA=/etc/ssl/cubrid-ca.pem"
 ```
 
 ### DSN Parsing Errors
@@ -104,9 +113,16 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&rea
 | Invalid `timeout` value | `cubrid: invalid timeout: not a duration such as 30s` |
 | Invalid `readTimeout` value | `cubrid: invalid readTimeout: not a duration such as 30s` |
 | Negative `timeout` or `readTimeout` | `cubrid: invalid timeout: must not be negative` (or `readTimeout`); use `0` for no bound |
+| Invalid `tls` value | `cubrid: invalid tls: invalid syntax (use true or false)` |
+| Empty or repeated `tls`, `tlsCA` or `tlsServerName` | `cubrid: invalid tls: empty value` or `given more than once` |
+| Any other option that starts with `tls`, in any case (`TLS`, `tlsca`) | `cubrid: unknown tls option in the DSN: ...` |
+| `useSSL` and options that start with `ssl`, in any case, as the JDBC driver uses them | `cubrid: unknown TLS option in the DSN: ...` |
+| `tlsCA` or `tlsServerName` without `tls=true` | `cubrid: tlsCA and tlsServerName need tls=true` |
+| `tlsCA` file cannot be read or has no certificate | `cubrid: invalid tlsCA: cannot read the file: ...` or `the file has no PEM certificate` |
+| Options that cannot be parsed and contain `tls` | `cubrid: invalid DSN: malformed options; ...` |
 | Missing database name | `cubrid: database name is required in DSN` |
 
-These errors do not include the password. Only the wrong-scheme error quotes
+Other unknown options are ignored. These errors do not include the password. Only the wrong-scheme error quotes
 part of the DSN: the scheme, lowercased. When `cubrid://` is missing, that is
 the text before the first `:`, usually the user name (`dba:secret@...` gives
 `got "dba"`), never the password.
@@ -126,7 +142,8 @@ Error chains: the invalid URL error does not wrap the `*url.Error` from
 `errors.As` with a `*url.Error` target returns false. The port and
 `autocommit` errors wrap `strconv.ErrRange` and `strconv.ErrSyntax` but no
 longer a `*strconv.NumError`, which quotes the value. The `timeout` and `readTimeout` errors
-wrap no error.
+wrap no error. The error for an unreadable `tlsCA` file wraps the cause without the
+path, for example `fs.ErrNotExist`.
 
 ---
 
@@ -136,8 +153,9 @@ cubrid-go implements the standard `database/sql/driver` interfaces:
 
 | Interface | Implementation | Description |
 |:----------|:---------------|:------------|
-| `driver.Driver` | `Driver` | Parses DSN, creates connections |
-| `driver.Conn` | `conn` | TCP connection to CAS broker |
+| `driver.Driver`, `driver.DriverContext` | `Driver` | Parses the DSN, creates a connector |
+| `driver.Connector` | returned by `NewConnector` and `Driver.OpenConnector` | Creates connections from one configuration |
+| `driver.Conn` | `conn` | TCP connection to CAS broker, with TLS if `tls=true` |
 | `driver.Stmt` | `stmt` | Server-side prepared statement |
 | `driver.Rows` | `rows` | Lazy result set with server-side cursor |
 | `driver.Tx` | `tx` | Transaction (COMMIT / ROLLBACK) |
@@ -164,7 +182,39 @@ if err := db.Ping(); err != nil {
 }
 ```
 
-> **Note**: `sql.Open` does NOT immediately connect. The first actual TCP connection happens on the first query or `Ping()`.
+> **Note**: `sql.Open` does NOT immediately connect. The first actual TCP connection happens on the first query or `Ping()`. It does parse the DSN, once for the whole pool, so an invalid DSN is an error of `sql.Open` itself.
+
+The context of the call that needs a new connection (`PingContext`, `QueryContext`, `Conn` and so on) also bounds the dial and the handshake of that connection, together with the DSN `timeout`. If the context ends first, the call returns the context's error and the socket is closed. The exception is a call that waits because `SetMaxOpenConns` is reached: `database/sql` may open the next connection in the background with a context of its own. The waiting call still returns when its context ends, but that dial and handshake are then bounded by `timeout` alone, so keep `timeout` above `0`.
+
+### sql.OpenDB with a Config
+
+`NewConnector` takes the same settings as typed fields instead of a DSN, so a password or database name needs no percent-encoding:
+
+```go
+cfg := cubrid.NewConfig() // localhost:33000, autocommit on, timeout 30s, no read timeout
+cfg.Host = "db.example.com"
+cfg.Database = "production"
+cfg.User = "app"
+cfg.Password = os.Getenv("CUBRID_PASSWORD")
+
+connector, err := cubrid.NewConnector(cfg)
+if err != nil {
+    log.Fatal(err)
+}
+db := sql.OpenDB(connector)
+defer db.Close()
+```
+
+| Field | DSN part | Checked by `NewConnector` |
+|:------|:---------|:--------------------------|
+| `Host`, `Port` | host and port | host not empty, port 1 to 65535 |
+| `Database` | path | not empty |
+| `User`, `Password` | user information | |
+| `AutoCommit` | `autocommit` | |
+| `Timeout`, `ReadTimeout` | `timeout`, `readTimeout` | not negative; `0` means no bound |
+| `TLS`, `TLSCA`, `TLSServerName` | `tls`, `tlsCA`, `tlsServerName` | the last two need `TLS`; the `TLSCA` file is read here and must have a certificate |
+
+Start from `NewConfig()`. A `cubrid.Config{...}` literal has Go's zero values where a field is left out: autocommit off and no timeout. Printing a `Config` or a connector, logging it with `log/slog` and encoding a `Config` as JSON leave the password out (decoding JSON does not set it either). Two cases still show it: a `Config` in an unexported field of your own struct printed with `%v` or `%+v`, and other encoders such as gob and XML. `NewConnector` keeps a copy, so changing the `Config` afterwards does not change the pool.
 
 ### db.Query / db.QueryRow
 
@@ -214,6 +264,27 @@ When the SQL text holds several statements separated by semicolons (for
 example `SELECT 1; SELECT 2`), the rows are those of the **first** statement.
 The results of the later statements are not available: the driver does not
 implement `driver.RowsNextResultSet`, so `rows.NextResultSet()` returns false.
+
+With autocommit on, the driver commits the whole text as soon as it has
+received the last row, or when you close the rows before that. CUBRID does this
+itself only for a text with one statement. Always close the rows, or read them
+to the end, and check `rows.Err()` and the error of `rows.Close()`: if the
+`COMMIT` fails, `Query`, `rows.Err()` or `rows.Close()` returns an error that
+says that the statements ran, and the connection is discarded.
+
+- In a transaction, and with `autocommit=false`, the driver commits nothing.
+- If other rows are open on the same `sql.Conn`, the text is committed when the
+  last of them is closed, because a `COMMIT` would end them.
+- Until then the work is not safe: it is undone if the connection is lost or if
+  another statement on the same `sql.Conn` fails. If you start a transaction
+  there, the work becomes a part of it.
+
+This is about a query without arguments. In a prepared statement, or with
+arguments, CUBRID runs only the first statement of the text. There is one
+exception: if you run a prepared query without arguments again while its earlier
+rows are not yet read to the end or closed, the driver sends the whole text for
+the new rows. Its later statements then run too, and are committed as described
+above.
 
 ### db.Exec
 
@@ -335,7 +406,10 @@ Ping sends a `GET_DB_VERSION` request (FC=15) to the server and expects a versio
 cubrid-go uses Go's built-in `database/sql` connection pool. Configure it after `sql.Open`:
 
 ```go
-db, _ := sql.Open("cubrid", dsn)
+db, err := sql.Open("cubrid", dsn)
+if err != nil {
+    log.Fatal(err)
+}
 
 // Maximum number of open connections (default: unlimited)
 db.SetMaxOpenConns(25)
@@ -489,6 +563,27 @@ arguments instead; see [Parameter Binding](#parameter-binding)):
 | `[]byte` | `X'cafe'` | Hex-encoded binary |
 | `time.Time` | `DATETIME'2024-01-15 09:30:00.123'` | Millisecond precision |
 
+### CALL and EVALUATE
+
+`Query("CALL f(?)", x)` and `Query("EVALUATE expr")` return one row with one
+column, the value. `Exec` runs the statement and drops the value. With
+autocommit on, both return only after the work of the call is committed.
+`OUT` parameters are not supported. A JSON value, as in
+`EVALUATE JSON_OBJECT('a', 1)`, comes back as damaged bytes without an error,
+because the server sends it without a type; read it with `SELECT` instead.
+
+When a direct `Query` or `Exec` text holds more statements after the `CALL` or
+`EVALUATE`, for example `EVALUATE 1; INSERT ...`, and autocommit is on, CUBRID
+can commit all of them before it replies. `Exec` then succeeds. `Query` succeeds
+too, but the value is lost: `rows.Next` returns false and `rows.Err()` (or the
+`Scan` of `QueryRow`) returns an error that says that every statement ran. Do
+not run the text again on that error. To read the value, send the statements
+one by one.
+
+A `ROLLBACK` in the text, also one to a savepoint, loses the value in the same
+way, in an explicit transaction too. With autocommit on, the work that it did
+not undo is committed.
+
 ### CUBRID → Go Types
 
 When reading result rows, the driver returns these Go types:
@@ -502,12 +597,31 @@ When reading result rows, the driver returns these Go types:
 | `DATE` | `time.Time` | Normalized to UTC |
 | `TIME` | `time.Time` | Normalized to UTC |
 | `TIMESTAMP`, `DATETIME` | `time.Time` | Normalized to UTC |
+| zero date (`0000-00-00`) of any type above or with a time zone | not supported | Reading it returns an error that names the column, because `time.Time` has no such value. Select `CAST(column AS VARCHAR)`, or `NULLIF(column, DATE'0000-00-00')` to read it as `NULL`. The error ends the result set at that row: `database/sql` closes the rows, so the later rows are not read, even if the program does not use the date column. Change the query; the row cannot be skipped |
 | `BIT`, `BIT VARYING` | `[]byte` | An empty value is an empty, non-nil `[]byte`, not `nil` |
 | `BLOB`, `CLOB` | not supported yet | Reading a non-NULL value returns an error, because the cell holds the server's LOB locator and the driver does not read LOB data yet ([#115](https://github.com/cubrid-lab/cubrid-go/issues/115)). Select `BLOB_TO_BIT(column)` or `CLOB_TO_CHAR(column)` instead |
 | `TIMESTAMPTZ`, `TIMESTAMPLTZ`, `DATETIMETZ`, `DATETIMELTZ` | `time.Time` | In the zone the server sends: a fixed offset (`+09:00`) or a named region (`Asia/Seoul`), **not** normalized to UTC. A named region needs a zone database (the system's, or `import _ "time/tzdata"`); without one, reading the value returns an error. For a named region the instant follows Go's zone database, which can differ from the server's |
-| `SET`, `MULTISET`, `SEQUENCE` | not supported yet | `rows.Next` (and `Scan`) returns `cubrid: column "<name>": SET values are not supported yet` (or `MULTISET`, `SEQUENCE`); the connection stays usable. `ColumnTypeDatabaseTypeName` reports `SET`, `MULTISET` or `SEQUENCE`. A collection literal such as `{1,2,3}` is a `SEQUENCE`. The proposed Go mapping is in the [driver contract](DRIVER_CONTRACT.md#collections) |
+| `SET`, `MULTISET`, `SEQUENCE` | not supported yet | `rows.Next` (and `Scan`) returns `cubrid: column "<name>": SET values are not supported yet` (or `MULTISET`, `SEQUENCE`); the connection stays usable. `ColumnTypeDatabaseTypeName` reports `SET`, `MULTISET` or `SEQUENCE`. A collection literal such as `{1,2,3}` is a `SEQUENCE`. The Go mapping for a later decoder is in the [driver contract](DRIVER_CONTRACT.md#collections) |
 | `ENUM` | `string` | |
 | `NULL` | `nil` | |
+
+### Column Metadata
+
+`rows.ColumnTypes()` returns one `*sql.ColumnType` per column:
+
+| Method | Reports | `ok` is `false` for |
+|:-------|:--------|:--------------------|
+| `DatabaseTypeName()` | the CUBRID type name | |
+| `ScanType()` | the Go type of the table above. `interface {}` for `BLOB`, `CLOB`, collections, a column without a type (`SELECT NULL`, `SELECT ?`) and `CALL` results | |
+| `Length()` | the declared length: characters for `CHAR` and `VARCHAR`, bits for `BIT` and `BIT VARYING` | other types, and expressions whose length the server does not know |
+| `DecimalSize()` | precision and scale of `NUMERIC` | other types |
+| `Nullable()` | whether the column can be `NULL` | expressions, aggregates and derived columns, and a `NOT NULL` column in a statement with a join or `WITH ROLLUP` |
+
+- `ScanType()` is the type of non-NULL values. To read a column that can be
+  `NULL`, scan into a pointer or a `sql.Null*` type.
+- The server sends the declaration of a table column, not the nullability of
+  the result. An outer join or `WITH ROLLUP` can return `NULL` for a `NOT NULL`
+  column, so the driver reports that column's nullability as unknown there.
 
 ---
 
@@ -650,7 +764,10 @@ Retrieve the CUBRID server version string:
 
 ```go
 // Using the underlying driver connection
-db, _ := sql.Open("cubrid", dsn)
+db, err := sql.Open("cubrid", dsn)
+if err != nil {
+    log.Fatal(err)
+}
 conn, err := db.Conn(context.Background())
 if err != nil {
     log.Fatal(err)
@@ -675,7 +792,7 @@ The `driver.Result` returned by `Exec()` provides:
 
 ### LastInsertId
 
-Returns the last AUTO_INCREMENT value generated by an INSERT statement.
+Returns the first AUTO_INCREMENT value that the INSERT generated.
 
 ```go
 result, err := db.Exec("INSERT INTO t (name) VALUES (?)", "test")
@@ -683,9 +800,52 @@ id, err := result.LastInsertId()
 // id = the auto-generated primary key value
 ```
 
-> **Implementation detail**: cubrid-go reads `SELECT LAST_INSERT_ID()` on the same CAS session as the INSERT. After an autocommitted statement the driver checks the CAS with `CHECK_CAS` (FC=32) and reconnects only when that check fails, so the session that generated the id is kept.
->
-> If that lookup fails, for example because the `Exec` context is canceled during it, `Exec` still succeeds, because the INSERT has already run, and `RowsAffected` is correct. `LastInsertId` then returns the lookup error (matching `context.Canceled` or `context.DeadlineExceeded` when the context ended).
+| Statement | `LastInsertId` |
+|:--|:--|
+| An `INSERT` or `REPLACE` that leaves the `AUTO_INCREMENT` column out, or gives it `NULL` or `DEFAULT` | The first generated value |
+| No value was generated: no `AUTO_INCREMENT` column, an explicit id, no row inserted, or `ON DUPLICATE KEY UPDATE` updated the row | 0 |
+| `ON DUPLICATE KEY UPDATE` with several rows that updated at least one of them | 0. The driver cannot tell which values were used |
+| The column gets an expression, even one that is `NULL` | 0 |
+| `INSERT ... SELECT` that gives the column a value from the query, or has `ON DUPLICATE KEY UPDATE` | An error. The driver cannot tell whether a value was generated |
+| A text with several statements that starts with an `INSERT` | An error |
+| `EXECUTE st USING ...` where `st` was prepared from an `INSERT` with the SQL statement `PREPARE` | An error. The text does not show the `INSERT` (`db.Prepare` is not affected) |
+| A table of another server (`t@server`) | 0. The value is generated in a session that the driver does not see |
+| The generated value does not fit in an `int64` (a `NUMERIC` column) | An error |
+| The text has `\'` or `\"` in it, and the driver cannot tell whether the backslash is an escape (see below) | An error |
+| Any other statement | 0 |
+
+If a table has several `AUTO_INCREMENT` columns, the value is one that the server generated for one of them, not one that the statement gives: with two such columns, `INSERT INTO t (v, id) VALUES (1, 7)` returns the value of the other column.
+
+An error from `LastInsertId` does not mean that the statement failed: `Exec` has returned it as successful. Do not run the `INSERT` again because of it.
+
+**How it works.** The driver runs the `INSERT` as you wrote it, once, and commits, repeats or undoes nothing for it. After that it reads `LAST_INSERT_ID()` together with the names of the table's columns, in one query on the same CAS session. `LAST_INSERT_ID()` belongs to the session: after an `INSERT` that generated no value it is still the id of an earlier one. So the driver compares the statement with the columns of the table and returns the id only if this `INSERT` must have generated it. A trigger on the table changes nothing: `LAST_INSERT_ID()` is then still the value of the row that you inserted.
+
+Which column is `AUTO_INCREMENT` is one more query, on the first `INSERT` into a table on each connection (two if the table has no such column). The driver keeps the answer for the connection. It reads it again when the names of the columns have changed, after a rollback, after a statement that failed, and after any statement on the connection other than `SELECT`, `INSERT`, `UPDATE` and `DELETE`, such as DDL or `CALL login(...)`. If the user may insert into the table but not read it, the driver asks after every `INSERT`, because another session can grant `SELECT` at any time.
+
+- If the lookup fails, for example because the context ends during it, `Exec` still succeeds, because the `INSERT` has run, and `LastInsertId` returns the error.
+- If the connection is lost before the lookup, `LastInsertId` returns an error too. A new session does not know the id.
+- The lookup reads the definition of the table, so it can wait for a session that is just altering the table.
+
+**Backslashes.** Where a string such as `'a\'` ends depends on the parameter `no_backslash_escapes` of the session. So if the text has a backslash directly before a quote, the driver asks the session with one more query, and keeps the answer until a statement runs that could change it. `LastInsertId` returns an error if the driver still cannot tell:
+
+- The `INSERT` is a prepared statement. The server reads its text in `Prepare`, and the parameter may have changed since. After `SET SYSTEM PARAMETERS`, DDL, `CALL`, a rollback or a statement that failed on the same connection, the driver trusts the answer only if it already had the same one from an earlier `Exec` of this statement.
+- The session has `no_backslash_escapes=no`, and the text has `\"` between double quotes. These can hold a name or a string, depending on the parameter `ansi_quotes`.
+
+Pass such a string as an argument to avoid this.
+
+**Limits.** In these cases the driver cannot tell, and `LastInsertId` can be the id of an earlier `INSERT` if this one generated none:
+
+- The table is a view. The server does not say that a column of a view is `AUTO_INCREMENT`.
+- The user may insert into the table but not read it (`SELECT`).
+- Another session changes a column to or from `AUTO_INCREMENT` and keeps all column names (`ALTER TABLE ... MODIFY`, or a new table or view with the same columns). Connections that have already inserted into the table do not notice, and `LastInsertId` can also be 0 although a value was generated. Set `SetConnMaxLifetime` or restart the program after such a change.
+
+### Several statements in one text
+
+With autocommit on, `Exec` of a text such as `INSERT INTO t VALUES (1); SELECT 1` returns only after the work is committed. If the last statement is a `SELECT`, CUBRID keeps the transaction open for its result; the driver then sends `COMMIT`. If that fails, `Exec` returns an error that says that the statements ran, and the connection is discarded.
+
+This `COMMIT` ends other rows that are still open on the same `sql.Conn`: reading more of them than the driver has already received fails with error -1012. An `Exec` of a single statement does the same with autocommit on. Read or close the rows first, or use a transaction.
+
+All of this is about `Exec` without arguments. With arguments, and in a prepared statement, CUBRID runs only the **first** statement of the text, and `Exec` returns no error for the others: `db.Exec("INSERT INTO t VALUES (?); INSERT INTO t VALUES (2)", 1)` inserts one row. Send one statement per call there. (One exception: if rows of the same prepared statement are still open, an execution without arguments runs the whole text.)
 
 ### RowsAffected
 
@@ -739,3 +899,22 @@ All messages use big-endian byte order. Framed responses follow this structure:
 | 15 | `GET_DB_VERSION` | Get server version (used for Ping) |
 | 31 | `CON_CLOSE` | Close the connection |
 | 41 | `PREPARE_AND_EXECUTE` | Prepare + execute in one round-trip; used only without arguments, as it cannot carry bound values |
+
+### Exported Protocol Code
+
+The package exports the code that builds and parses these messages, but not for
+use in applications. **It is internal: do not use it.** Any 0.x release, a patch
+release included, may change or remove it, because a protocol fix often has to
+change it. The release notes name such changes.
+
+| Public API | Internal, although exported |
+|:-----------|:----------------------------|
+| the driver name `cubrid` for `sql.Open`, and the DSN format | every `Write*` and `Parse*` function |
+| `Driver`, `Config`, `NewConfig`, `NewConnector` | `PacketWriter`, `PacketReader` |
+| `CubridError`, `IntegrityError`, `ProgrammingError`, `OperationalError` | `ColumnMetaData`, `ResultInfo` and the types that end in `Result` |
+| `InterpolateArgs`, `FormatValue` | every constant (`Func*`, `Type*`, `Stmt*`, `Size*` and the others in `constants.go`) |
+
+The public API follows the [release policy](RELEASE_POLICY.md#version-numbers). For
+column types use `rows.ColumnTypes()` from `database/sql` instead of `ColumnMetaData`.
+If your program needs one of the internal identifiers, please
+[open an issue](https://github.com/cubrid-lab/cubrid-go/issues/new/choose) and say what for.

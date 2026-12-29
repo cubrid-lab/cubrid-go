@@ -25,6 +25,7 @@
 - [ ] I have run `make check` (fmt + vet + test)
 - [ ] I have added tests for new functionality (if applicable)
 - [ ] I have updated documentation (if applicable)
+- [ ] Any temporary script, workflow, debug helper or migration step names its purpose, owner, local issue and removal event (or: none added)
 - [ ] My changes do not introduce new warnings
 
 ## Related Issues

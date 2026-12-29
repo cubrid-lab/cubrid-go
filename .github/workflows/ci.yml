@@ -10,7 +10,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scope:
+    name: Change scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2 # the merge commit and its first parent, the base
+          persist-credentials: false
+      - name: Test the classifier
+        run: python3 -m unittest scripts/test_ci_scope.py
+      - name: Classify the changed files
+        id: scope
+        run: |
+          set -euo pipefail
+          # Only a pull request may skip tests; every push runs all of them.
+          result=docs_only=false
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/changed"
+            result="$(python3 scripts/ci_scope.py < "$RUNNER_TEMP/changed")"
+          fi
+          echo "$result" | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+
   lint:
+    needs: scope
+    if: needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -53,6 +80,8 @@ jobs:
           fi
 
   test:
+    needs: scope
+    if: needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -77,11 +106,12 @@ jobs:
         run: go tool cover -func=coverage.out
 
   # Ordinary PR/main live check: one CUBRID 11.4 server. This does not verify
-  # 10.x, 11.0 or 11.2; older versions are not covered by any automated job
-  # yet, which is the planned release gate (#63).
+  # 10.2, 11.0 or 11.2. A maintainer starts release-preflight.yml to run the
+  # same live tests on all four versions for a release candidate.
   integration:
     runs-on: ubuntu-latest
-    needs: [lint, test]
+    needs: [scope, lint, test]
+    if: needs.scope.outputs.docs_only != 'true'
     services:
       cubrid:
         image: cubrid/cubrid:11.4
@@ -142,3 +172,23 @@ jobs:
           [ "${status:-0}" -eq 0 ] || { echo "::error::go test failed (exit ${status})"; exit 1; }
           [ "$passed" -gt 0 ] || { echo "::error::No Integration test ran"; exit 1; }
           [ "$skipped" -eq 0 ] || { echo "::error::A live test was skipped"; exit 1; }
+
+  # One result that always reports, so it can be a required status check.
+  gate:
+    name: CI gate
+    if: always()
+    needs: [scope, lint, test, integration]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check every job that had to run
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
+          TESTS: ${{ needs.lint.result }} ${{ needs.test.result }} ${{ needs.integration.result }}
+        run: |
+          echo "scope=$SCOPE docs_only=$DOCS_ONLY lint, test and integration: $TESTS" | tee -a "$GITHUB_STEP_SUMMARY"
+          case "$SCOPE $DOCS_ONLY $TESTS" in
+            "success true skipped skipped skipped" | "success false success success success") ;;
+            *) echo "::error::a required job failed, was canceled or did not run"; exit 1 ;;
+          esac

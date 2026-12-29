@@ -2,7 +2,7 @@
 //
 // DSN format:
 //
-//	cubrid://user:password@host:port/database[?autocommit=true]
+//	cubrid://user:password@host:port/database[?autocommit=true&tls=true]
 //
 // Example:
 //
@@ -13,9 +13,19 @@
 //	import "github.com/cubrid-lab/cubrid-go/dialector"
 //
 //	db, err := gorm.Open(cubrid.Open("cubrid://dba:@localhost:33000/demodb"), &gorm.Config{})
+//
+// # Protocol code
+//
+// The exported identifiers of packet.go, protocol.go and constants.go are the
+// driver's own implementation of the CAS wire protocol: the Write* and Parse*
+// functions, their result types, PacketReader, PacketWriter, ColumnMetaData,
+// ResultInfo and all constants. They are internal although they are exported.
+// Do not use them: any 0.x release may change or remove them.
 package cubrid
 
 import (
+	"context"
+	"crypto/tls"
 	"database/sql"
 	"database/sql/driver"
 	"errors"
@@ -30,36 +40,17 @@ func init() {
 	sql.Register("cubrid", &Driver{})
 }
 
-// Driver implements database/sql/driver.Driver.
+// Driver implements driver.Driver and driver.DriverContext.
 type Driver struct{}
 
-// Open parses the DSN and returns a new connection.
+// Open parses the DSN and returns a new connection. database/sql uses
+// OpenConnector instead.
 func (d *Driver) Open(dsn string) (driver.Conn, error) {
-	cfg, err := parseDSN(dsn)
+	cn, err := d.OpenConnector(dsn)
 	if err != nil {
 		return nil, err
 	}
-	c := &conn{
-		host:        cfg.host,
-		port:        cfg.port,
-		database:    cfg.database,
-		user:        cfg.user,
-		password:    cfg.password,
-		timeout:     cfg.timeout,
-		readTimeout: cfg.readTimeout,
-		autoCommit:  cfg.autoCommit,
-
-		defaultAutoCommit: cfg.autoCommit,
-	}
-	if err := c.connect(); err != nil {
-		// A handshake that failed after the CAS accepted the connection (for
-		// example, OpenDatabase rejected the credentials) leaves its socket
-		// open. No conn is returned, so close it here; otherwise the CAS
-		// keeps the session until its own timeout.
-		c.retireTransport()
-		return nil, err
-	}
-	return c, nil
+	return cn.Connect(context.Background())
 }
 
 // config holds parsed DSN parameters.
@@ -74,10 +65,26 @@ type config struct {
 	// context (FETCH, Commit, Rollback). 0, the default, means no bound.
 	readTimeout time.Duration
 	autoCommit  bool
+	// tls, tlsCA and tlsServerName are the DSN parameters of the same names;
+	// tlsConfig is what setupTLS made of them, nil without TLS.
+	tls           bool
+	tlsCA         string
+	tlsServerName string
+	tlsConfig     *tls.Config
+}
+
+// defaultConfig returns the values of the DSN parts that a DSN leaves out.
+func defaultConfig() *config {
+	return &config{
+		host:       "localhost",
+		port:       33000,
+		autoCommit: true,
+		timeout:    30 * time.Second,
+	}
 }
 
 // parseDSN parses a CUBRID DSN URL:
-// cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&readTimeout=0]
+// cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&readTimeout=0&tls=false]
 func parseDSN(dsn string) (*config, error) {
 	u, err := url.Parse(dsn)
 	if err != nil {
@@ -91,12 +98,7 @@ func parseDSN(dsn string) (*config, error) {
 		return nil, fmt.Errorf("cubrid: DSN scheme must be 'cubrid', got %q", u.Scheme)
 	}
 
-	cfg := &config{
-		host:       "localhost",
-		port:       33000,
-		autoCommit: true,
-		timeout:    30 * time.Second,
-	}
+	cfg := defaultConfig()
 
 	if u.Hostname() != "" {
 		cfg.host = u.Hostname()
@@ -170,8 +172,15 @@ func parseDSN(dsn string) (*config, error) {
 		cfg.readTimeout = d
 	}
 
+	if err := cfg.parseTLSOptions(u.RawQuery); err != nil {
+		return nil, err
+	}
+
 	if cfg.database == "" {
 		return nil, fmt.Errorf("cubrid: database name is required in DSN")
+	}
+	if err := cfg.setupTLS(); err != nil {
+		return nil, err
 	}
 
 	return cfg, nil

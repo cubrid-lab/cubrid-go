@@ -127,12 +127,16 @@ If you already have a configured `*sql.DB` (e.g., with custom pool settings):
 ```go
 import (
     "database/sql"
+    "log"
     "gorm.io/gorm"
     cubrid "github.com/cubrid-lab/cubrid-go/dialector"
     _ "github.com/cubrid-lab/cubrid-go"
 )
 
-sqlDB, _ := sql.Open("cubrid", "cubrid://dba:@localhost:33000/demodb")
+sqlDB, err := sql.Open("cubrid", "cubrid://dba:@localhost:33000/demodb")
+if err != nil {
+    log.Fatal(err)
+}
 sqlDB.SetMaxOpenConns(25)
 sqlDB.SetMaxIdleConns(5)
 

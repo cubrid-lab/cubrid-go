@@ -336,7 +336,7 @@ func TestIsolationReappliedAfterReconnect(t *testing.T) {
 		switch {
 		case strings.HasPrefix(e, "s1 "):
 			s1 = append(s1, e)
-		case strings.HasPrefix(e, "s2 ") && !strings.HasSuffix(e, "LAST_INSERT_ID()"):
+		case strings.HasPrefix(e, "s2 ") && !strings.Contains(e, " SELECT "):
 			s2 = append(s2, e)
 		}
 	}

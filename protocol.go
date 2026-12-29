@@ -1,8 +1,11 @@
-// Package cubrid implements the CUBRID CAS broker protocol.
-// Packet structures mirror pycubrid's protocol.py.
 package cubrid
 
+// This file implements the CUBRID CAS broker protocol. Packet structures mirror
+// pycubrid's protocol.py. Its exported identifiers are internal, see the package
+// documentation in driver.go.
+
 import (
+	"bytes"
 	"database/sql/driver"
 	"encoding/binary"
 	"fmt"
@@ -38,7 +41,7 @@ type ResultInfo struct {
 // anything is allocated for it (see PacketReader.checkCount).
 const (
 	// type(1) scale(2) precision(4) name/real-name/table-name lengths(3*4)
-	// nullable(1) default length(4) seven flag bytes(7); the strings may be
+	// not-null flag(1) default length(4) seven flag bytes(7); the strings may be
 	// empty.
 	minColumnMetaSize = SizeByte + SizeShort + SizeInt + 3*SizeInt + SizeByte + SizeInt + 7*SizeByte
 	// stmt type(1) result count(4) OID(8) cache time(2*4).
@@ -76,7 +79,7 @@ func parseColumnMetadata(reader *PacketReader, count int) []ColumnMetaData {
 		tableNameLen := int(reader.parseInt())
 		tableName := reader.parseNullTermString(tableNameLen)
 
-		isNullable := reader.parseByte() == 1
+		isNullable := reader.parseByte() != 1 // the byte is 1 for NOT NULL
 		defaultLen := int(reader.parseInt())
 		defaultValue := reader.parseNullTermString(defaultLen)
 		isAutoIncrement := reader.parseByte() == 1
@@ -150,8 +153,29 @@ func parseResultInfos(reader *PacketReader, count int) []ResultInfo {
 	return infos
 }
 
+// isZeroDate reports whether the next value, of type colType, is CUBRID's zero
+// date (0000-00-00, a value of its own, not NULL). time.Date would turn its
+// year, month and day of 0 into a real date in the year before year 0. It does
+// not consume anything.
+func isZeroDate(reader *PacketReader, colType int) bool {
+	switch colType {
+	case TypeDate, TypeDatetime, TypeTimestamp,
+		TypeTimestampTZ, TypeTimestampLTZ, TypeDatetimeTZ, TypeDatetimeLTZ:
+	default:
+		return false
+	}
+	const size = 3 * SizeShort // year, month, day
+	return reader.err == nil && reader.bytesRemaining() >= size &&
+		bytes.Equal(reader.buf[reader.offset:reader.offset+size], make([]byte, size))
+}
+
 // readValue reads and returns a single typed column value.
 func readValue(reader *PacketReader, colType int, size int) interface{} {
+	if isZeroDate(reader, colType) {
+		reader.take(size)
+		return undecodableValue("the zero date 0000-00-00 has no time.Time value; " +
+			"select CAST(column AS VARCHAR), or NULLIF(column, DATE'0000-00-00') to read it as NULL")
+	}
 	switch colType {
 	case TypeChar, TypeString, TypeNChar, TypeVarNChar, TypeEnum:
 		return reader.parseNullTermString(size)

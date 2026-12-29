@@ -1,6 +1,6 @@
 # Driver contract: interfaces, recovery, values and verification
 
-**Status:** Proposed, not approved. The page has effect only after the maintainer accepts it, which is recorded by changing this line and the README entry to "Accepted". Until then it decides nothing, and the issues below stay open. It changes no code. Parent: [#60](https://github.com/cubrid-lab/cubrid-go/issues/60). It covers [#68](https://github.com/cubrid-lab/cubrid-go/issues/68) (interfaces and ownership), [#69](https://github.com/cubrid-lab/cubrid-go/issues/69) (recovery and retry), [#70](https://github.com/cubrid-lab/cubrid-go/issues/70) (values) and [#72](https://github.com/cubrid-lab/cubrid-go/issues/72) (verification).
+**Status:** Accepted on 2026-12-29 by the maintainer (@yeongseon) in [#176](https://github.com/cubrid-lab/cubrid-go/pull/176). A change to a rule on this page needs a pull request that says so. The page changes no code; section 6 lists what the code does not do yet. Parent: [#60](https://github.com/cubrid-lab/cubrid-go/issues/60). It covers [#68](https://github.com/cubrid-lab/cubrid-go/issues/68) (interfaces and ownership), [#69](https://github.com/cubrid-lab/cubrid-go/issues/69) (recovery and retry), [#70](https://github.com/cubrid-lab/cubrid-go/issues/70) (values) and [#72](https://github.com/cubrid-lab/cubrid-go/issues/72) (verification).
 
 "Exists" means the code is on `main`. "Live" means a test in this repository checks it against a real CUBRID server; CI runs those tests on CUBRID 11.4 for every pull request. The manual [release preflight](RELEASE_PROCESS.md#3-preflight-and-merge) runs them on 10.2, 11.0, 11.2 and 11.4. A test that is only named as "missing" has not been written.
 
@@ -37,7 +37,7 @@ Implementing an interface promises only what the "Contract" column says.
 | `Rows`, `RowsColumnTypeDatabaseTypeName` | exists | names as the server sends them | none |
 | `RowsColumnTypeLength`, `...Nullable`, `...PrecisionScale`, `...ScanType` | exists | unknown is reported as unknown, never guessed; a `NOT NULL` column in a statement with a join or `WITH ROLLUP` is unknown | none |
 | `RowsNextResultSet` | unsupported | a text with several statements returns the first result | adding it later is additive |
-| `Result` | exists | `RowsAffected` is the server's count. `LastInsertId` reads `LAST_INSERT_ID()` on the same session after an `INSERT` | none |
+| `Result` | exists | `RowsAffected` is the server's count. `LastInsertId` is the first key that this `INSERT` generated, 0 if it generated none, and an error if the driver cannot tell ([rules and limits](API_REFERENCE.md#lastinsertid)) | none |
 
 `SessionResetter` is the only one worth adding on current evidence. Failure case to write first:
 
@@ -127,7 +127,7 @@ An error for one value ends that result set, because `database/sql` closes the r
 
 ### Collections
 
-`SET`, `MULTISET` and `SEQUENCE` stay an error until a decoder exists. The proposed mapping for that decoder:
+`SET`, `MULTISET` and `SEQUENCE` stay an error until a decoder exists. The mapping for that decoder:
 
 - `Scan` into `string` or `any` gives a CUBRID literal, for example `{1, 2, 2}` or `{'it''s', NULL}`. `database/sql` has no list type, and this text can be used in SQL again.
 - An exported type that implements `sql.Scanner` gives the kind and the elements as Go values, with the rules of the table above.
@@ -209,8 +209,6 @@ The release preflight ([`release-preflight.yml`](../.github/workflows/release-pr
 | `SessionResetter`: with `autocommit=false`, an uncommitted `INSERT` was visible to the next user of the pool and was committed by that user's `Commit` | needs an issue |
 | `NamedValueChecker`: which argument types the driver accepts itself | [#113](https://github.com/cubrid-lab/cubrid-go/issues/113) |
 | Rows of the matrix in section 5 that are missing, partly live or run against a fake server only | [#72](https://github.com/cubrid-lab/cubrid-go/issues/72) |
-| TLS to the broker: [proposal](TLS_TRANSPORT.md), not implemented | [#143](https://github.com/cubrid-lab/cubrid-go/issues/143) |
-| `LastInsertId` for tables without `AUTO_INCREMENT` | [#111](https://github.com/cubrid-lab/cubrid-go/issues/111) |
 | Decoding collections | needs an issue |
 | `BLOB` and `CLOB` content | [#115](https://github.com/cubrid-lab/cubrid-go/issues/115) |
 | Exported wire functions are not part of this contract | [#112](https://github.com/cubrid-lab/cubrid-go/issues/112) |

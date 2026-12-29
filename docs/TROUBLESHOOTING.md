@@ -86,6 +86,7 @@ Common issues and solutions when using cubrid-go.
 - CUBRID broker has reached its maximum connection limit
 - The database name doesn't exist on the server
 - Broker is in maintenance mode
+- `[-1103]`: the DSN and the broker do not agree on TLS. The rest of the error says which side to change; see [TLS](TLS_TRANSPORT.md#errors)
 
 **Solutions**:
 
@@ -283,15 +284,20 @@ db.Exec("INSERT INTO t (val) VALUES (?)", 42)  // int → int64 by database/sql
 
 ### LastInsertId returns 0
 
-`LastInsertId()` only returns a meaningful value after an `INSERT` into a table with an `AUTO_INCREMENT` column.
+`LastInsertId()` returns the first `AUTO_INCREMENT` value that the `INSERT` generated, and 0 if it generated none:
 
 ```go
 result, _ := db.Exec("INSERT INTO t (name) VALUES (?)", "test")
 id, _ := result.LastInsertId()
-// id = 0 if the table has no AUTO_INCREMENT column
 ```
 
-> **Implementation note**: cubrid-go reads `SELECT LAST_INSERT_ID()` on the same CAS session as the INSERT. After an autocommitted statement the driver checks the CAS with `CHECK_CAS` (FC=32) and reconnects only when that check fails, so the session that generated the id is kept.
+`id` is 0 if
+
+- the table has no `AUTO_INCREMENT` column,
+- the statement gives the column a value of its own, or
+- `ON DUPLICATE KEY UPDATE` updated a row instead of inserting one.
+
+Earlier releases returned the id of an earlier `INSERT` in these cases. For a text with several statements, and for an `INSERT ... SELECT` that fills the `AUTO_INCREMENT` column, `LastInsertId()` returns an error. The full list, and the cases that the driver cannot tell apart, are in [LastInsertId](API_REFERENCE.md#lastinsertid).
 
 ### Numeric precision loss
 
@@ -503,7 +509,10 @@ for rows.Next() {
 Symptoms: queries hang or return `driver.ErrBadConn`.
 
 ```go
-db, _ := sql.Open("cubrid", dsn)
+db, err := sql.Open("cubrid", dsn)
+if err != nil {
+    log.Fatal(err)
+}
 
 // Set pool limits
 db.SetMaxOpenConns(25)   // Prevent unlimited connections

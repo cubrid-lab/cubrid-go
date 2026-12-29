@@ -80,6 +80,8 @@ For changes to Go `database/sql` connection/session semantics, result types and 
 
 For documentation-only or nonbehavioral changes, explain why a database run is unnecessary rather than manufacturing an integration result. The final **release candidate** still follows the repository's full live-CUBRID release gate, separate from ordinary PR path optimization. These expectations supplement, and do not weaken, the established review/CI rules.
 
+CI skips the Go checks and the live tests when a pull request changes only the documentation files listed in [`scripts/ci_scope.py`](scripts/ci_scope.py). Any other path runs all of them, and so does every push to `main`. The **CI gate** job always reports the result.
+
 ## Running Tests
 
 ### Unit Tests
@@ -111,10 +113,45 @@ docker compose down
 
 The live tests connect to `cubrid://dba:@localhost:33000/testdb?autocommit=true` unless the
 test-only `CUBRID_GO_TEST_DSN` variable names another Go `cubrid://` URL. CI uses the default
-DSN. The JDBC-style `CUBRID_TEST_DSN` is not read by the Go integration helper. Each test creates its own
+DSN. The user of the URL needs DBA privileges, because some tests create users. The JDBC-style `CUBRID_TEST_DSN` is not read by the Go integration helper. One test makes the
+server link to itself at `localhost:33000`; set `CUBRID_GO_TEST_LINK_ADDR` to another `host:port` if
+the server reaches its own broker elsewhere. Each test creates its own
 tables named `go_test_<purpose>_<random hex>` with a plain `CREATE TABLE` and drops only those in
 `t.Cleanup`; it never drops or reuses a pre-existing table (such as a fixed `go_test_basic`), and a
 failing cleanup `DROP` fails the test.
+
+### TLS Tests
+
+`tls_test.go` tests TLS offline with certificates that it makes. CI has no CUBRID broker with
+`SSL=ON`, so `TestLiveTLS` is skipped unless you name one, with a certificate that the DSN trusts:
+
+```bash
+export CUBRID_GO_TEST_TLS_DSN='cubrid://dba:@localhost:33330/testdb?tls=true&tlsCA=/path/ca.pem'
+go test -v -count=1 -run TestLiveTLS .
+```
+
+To run all live tests over TLS, set `CUBRID_GO_TEST_DSN` to the same URL. See
+[TLS](docs/TLS_TRANSPORT.md) for the server's settings.
+
+### Replayed Sessions
+
+`replay_test.go` replays a session that was recorded from a real CUBRID 11.4 server
+(`testdata/sessions/basic.session`). It needs no database. The driver must send exactly the
+recorded requests, including the frame header, and return the recorded results, also when replies
+arrive in pieces or the connection is lost before or after a request was sent.
+
+The replay does not replace the live tests: it only shows what that one server answered. A change
+that alters what the driver sends makes it fail. If the change is intended, check it with the live
+tests first, then record the session again on a disposable server and review the difference:
+
+```bash
+go test -run '^TestReplayRecordedSession$' . -update-session
+```
+
+The recorder uses `CUBRID_GO_TEST_DSN` and creates and drops its own table. It leaves out the
+handshake and the login request, so the password is not written to the file. The user name is: the
+server names the owner of the table, which is the login user, in its replies. Record as `dba` on a
+disposable server (the recorder refuses another user), and only synthetic data.
 
 ### Fuzz Tests
 
@@ -244,6 +281,37 @@ test commands remain unchanged.
 - All PRs require at least one review before merge.
 - CI must pass (vet, tests).
 - Maintain backward compatibility unless explicitly approved.
+
+---
+
+## Temporary scripts and one-off tooling
+
+Run a one-off repair, investigation or migration from a scratch directory
+instead of committing it. Commit it only when it has to be repeated, reviewed
+or tested. Tests, diagnostic tools, compatibility code and release tooling in
+active use are not temporary, however rarely they run.
+
+A temporary file states these facts at its top or in the document that explains
+it:
+
+- **Purpose and scope:** what it does, and the Go and CUBRID versions and the
+  callers it affects. If it touches the module path or exported behavior, say
+  how programs that import the driver or use it through `database/sql` stay
+  unaffected.
+- **Owner and issue:** who decides about it, and the issue in this repository.
+- **Removal event:** the release, date or condition after which it is reviewed.
+- **What stays:** the evidence to keep when it goes, such as a regression test,
+  a recorded session or a corrected release note.
+
+When the event happens, the owner records *remove* or *keep until …* in that
+issue. If it is closed, open a new one. Before removing the file, check its
+callers, tests, CI, documentation and the published releases that refer to it.
+Do not add a scheduled job or a required check for a one-time task.
+
+**Example:** `scripts/reconcile_historical_release_bodies.py` was written to
+repair old GitHub Release descriptions, and is kept while the release process
+uses it. Its record is at the top of
+[HISTORICAL_RELEASE_BODY_REPAIRS.md](docs/HISTORICAL_RELEASE_BODY_REPAIRS.md).
 
 ---
 

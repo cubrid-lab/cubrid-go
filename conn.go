@@ -2,6 +2,7 @@ package cubrid
 
 import (
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"database/sql/driver"
 	"encoding/binary"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,7 +19,7 @@ import (
 
 const defaultFetchSize = 100
 
-// conn is a single TCP connection to the CUBRID CAS broker.
+// conn is a single TCP connection, plain or with TLS, to the CUBRID CAS broker.
 // It implements driver.Conn, driver.Pinger, driver.Validator,
 // driver.ConnBeginTx, driver.ConnPrepareContext, driver.QueryerContext and
 // driver.ExecerContext.
@@ -33,9 +35,12 @@ type conn struct {
 	// readTimeout bounds the reply to FETCH, Commit and Rollback, which take
 	// no context; 0 means no bound. See the DSN parameter readTimeout.
 	readTimeout time.Duration
-	casInfo     [SizeCASInfo]byte
-	protoVer    int
-	autoCommit  bool
+	// tlsConfig is not nil when the connection must use TLS. connect then
+	// sends the password only over a verified TLS connection.
+	tlsConfig  *tls.Config
+	casInfo    [SizeCASInfo]byte
+	protoVer   int
+	autoCommit bool
 	// defaultAutoCommit is the autocommit mode configured by the DSN. It is
 	// restored when a transaction ends.
 	defaultAutoCommit bool
@@ -56,15 +61,27 @@ type conn struct {
 	// openRows counts the rows returned by this connection and not yet
 	// closed. It is atomic because rows.Close does not always take mu.
 	openRows atomic.Int32
+	// textUncommitted says that a query with several statements has run with
+	// autocommit on, and that the CAS has not committed it yet; see
+	// commitTextIfReadLocked.
+	textUncommitted bool
 	// txIsolation is the CUBRID isolation level the open transaction asked
 	// for in BeginTx, or 0. A reconnect before the transaction's first
 	// statement opens a session at the server's default level, so
 	// checkReconnect sets it again on the new session.
 	txIsolation int32
+	// layouts holds the columns of the tables that INSERTs on this connection
+	// have used; see tableAndLastIDLocked.
+	layouts map[string]*tableLayout
+	// escapes is how the session reads a backslash in a string, as far as an
+	// INSERT needed to know; see readsEscapesLocked.
+	escapes escapeMode
+	// settings counts the calls of forgetSettings.
+	settings uint64
 	// sockMu lets the cancel watcher read socket while the request goroutine,
 	// which holds mu for the whole request, replaces it during a reconnect.
 	// socket is written only with both mu and sockMu held (see setSocket), or
-	// before the conn is published (Driver.Open).
+	// before the conn is published (connector.Connect).
 	sockMu sync.Mutex
 	// canceled records that the running request's context was canceled. The
 	// watcher sets it before expiring the socket deadline, and every deadline
@@ -114,15 +131,16 @@ func (c *conn) connect() error {
 	// Invalidate the handles of the previous session before any new socket
 	// can be used, even if this handshake fails part way.
 	c.generation++
+	c.forgetSettings()
 	// A reconnect runs inside a request: dial with the request's context, so
-	// canceling the request or reaching its deadline aborts the dial. Driver.Open
-	// has no request context.
+	// canceling the request or reaching its deadline aborts the dial.
+	// connector.Connect passes the caller's context the same way.
 	ctx := c.reqCtx
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	dialer := net.Dialer{Timeout: c.timeout}
-	brokerAddr := fmt.Sprintf("%s:%d", c.host, c.port)
+	brokerAddr := net.JoinHostPort(c.host, strconv.Itoa(c.port))
 	brokerConn, err := dialer.DialContext(ctx, "tcp", brokerAddr)
 	if err != nil {
 		return &OperationalError{CubridError{Code: -1,
@@ -137,7 +155,13 @@ func (c *conn) connect() error {
 	}
 
 	// Step 1: send ClientInfoExchange (10 bytes, no framing header).
-	if _, err = brokerConn.Write(WriteClientInfoExchange()); err != nil {
+	// It also asks for the plain or the TLS mode; the broker refuses the one
+	// it is not set to.
+	hello := WriteClientInfoExchange()
+	if c.tlsConfig != nil {
+		hello = writeClientInfoExchangeTLS()
+	}
+	if _, err = brokerConn.Write(hello); err != nil {
 		_ = brokerConn.Close()
 		return err
 	}
@@ -151,14 +175,14 @@ func (c *conn) connect() error {
 	newPort := int(int32(binary.BigEndian.Uint32(portBuf))) // #nosec G115 -- the broker reply is a signed INT (two's complement); negative values are broker error codes handled below
 	if newPort < 0 {
 		_ = brokerConn.Close()
-		return &OperationalError{CubridError{Code: newPort,
-			Message: "broker rejected connection"}}
+		return c.brokerRejection(newPort)
 	}
 
 	// Step 3: if port > 0, connect to the new CAS port; if 0, reuse the broker socket.
+	casAddr := brokerAddr
 	if newPort > 0 {
 		_ = brokerConn.Close()
-		casAddr := fmt.Sprintf("%s:%d", c.host, newPort)
+		casAddr = net.JoinHostPort(c.host, strconv.Itoa(newPort))
 		var casConn net.Conn
 		casConn, err = dialer.DialContext(ctx, "tcp", casAddr)
 		c.setSocket(casConn)
@@ -171,6 +195,15 @@ func (c *conn) connect() error {
 
 	if c.timeout > 0 {
 		_ = c.setSocketDeadline(time.Now().Add(c.timeout))
+	}
+
+	// Everything so far was plain text without any secret. With TLS, the socket
+	// that carries the CAS session is encrypted from here on, whether it is the
+	// broker's or a new one; there is no way on without a verified handshake.
+	if c.tlsConfig != nil {
+		if err = c.startTLS(ctx, casAddr); err != nil {
+			return err
+		}
 	}
 
 	// Step 4: send OpenDatabase (628 bytes, no framing header).
@@ -329,13 +362,13 @@ func (c *conn) sendAndRecvHandle(gen uint64, data []byte) ([]byte, error) {
 
 // retireTransport marks an interrupted physical CAS session unusable. The
 // caller holds c.mu in all production request paths, or calls it before the
-// conn is published (Driver.Open). A new database/sql
+// conn is published (connector.Connect). A new database/sql
 // connection may be opened for a later operation, but this session must never
 // be used to replay an ambiguous request.
 func (c *conn) retireTransport() {
 	c.closed = true
 	if c.socket != nil {
-		_ = c.socket.Close()
+		closeNow(c.socket)
 	}
 }
 
@@ -343,6 +376,8 @@ func (c *conn) retireTransport() {
 //
 // database/sql is permitted to transparently retry driver.ErrBadConn. That
 // sentinel is safe only when the Write accepted zero bytes of the request.
+// With TLS, zero means that not even the first record was sent whole, and the
+// server discards a partial record because it cannot authenticate it.
 // After any request bytes were accepted, the CAS might have executed the SQL,
 // even if the reply was lost; returning ErrBadConn could duplicate a write.
 func (c *conn) roundTrip(data []byte) ([]byte, error) {
@@ -375,6 +410,9 @@ func (c *conn) roundTrip(data []byte) ([]byte, error) {
 	// Update CAS_INFO from the response (first 4 bytes).
 	if len(resp) >= SizeCASInfo {
 		copy(c.casInfo[:], resp[:SizeCASInfo])
+		if c.casInfo[0] == casInfoStatusOutTran {
+			c.textUncommitted = false
+		}
 	}
 	return resp, nil
 }
@@ -402,14 +440,14 @@ func (c *conn) checkReconnect() error {
 		// The request was canceled or timed out during the probe. Do not
 		// reconnect or send it; a probe reply may still be in flight, so
 		// this socket can no longer be used.
-		_ = c.socket.Close()
+		closeNow(c.socket)
 		c.closed = true
 		return err
 	}
 	if alive {
 		return nil
 	}
-	_ = c.socket.Close()
+	closeNow(c.socket)
 	c.setSocket(nil)
 	if err := c.connect(); err != nil {
 		// A handshake that failed part way can leave a reply in flight on
@@ -503,6 +541,16 @@ func (c *conn) watchContextCancel(ctx context.Context) func() {
 	if c.socket == nil {
 		return func() {}
 	}
+	return c.startCancelWatch(ctx)
+}
+
+// startCancelWatch is watchContextCancel for a conn that may have no socket
+// yet, as in connector.Connect: setSocket expires a socket that is installed
+// after the cancellation.
+func (c *conn) startCancelWatch(ctx context.Context) func() {
+	if ctx.Done() == nil {
+		return func() {}
+	}
 
 	done := make(chan struct{})
 	exited := make(chan struct{})
@@ -581,48 +629,210 @@ func (c *conn) execSQL(sql string) (*PrepareAndExecuteResult, error) {
 	}
 	res, err := ParsePrepareAndExecute(resp, c.protoVer)
 	if err != nil {
+		c.forgetSettings()
 		return nil, c.replyErr(err)
+	}
+	c.forgetSettingsAfter(res.ResultInfos)
+	if returnsCallValue(res.StatementType) {
+		value, err := c.finishCall(res.QueryHandle, res.Columns, res.StatementType, res.ResultInfos, res.TotalTupleCount, len(res.Rows))
+		if err != nil {
+			c.closeCallHandle(res.QueryHandle)
+			return nil, err
+		}
+		res.Rows = append(res.Rows, value...)
+		res.TupleCount = len(res.Rows)
 	}
 	return res, nil
 }
 
-// fetchLastInsertID retrieves the last auto-generated ID via SQL.
-// It must run on the same CAS session as the INSERT; see checkReconnect.
-// It returns an error only when the lookup request fails (for example when
-// the request's context ends during it); the INSERT has then already run,
-// so callers report the error through Result.LastInsertId, not Exec.
-func (c *conn) fetchLastInsertID() (int64, error) {
-	res, err := c.execSQL("SELECT LAST_INSERT_ID()")
-	if err != nil {
-		if ctxErr := c.requestErr(); ctxErr != nil {
-			return 0, fmt.Errorf("cubrid: LAST_INSERT_ID lookup interrupted after the statement ran: %w (%v)", ctxErr, err)
+// returnsCallValue reports whether a statement of type stmtType returns the
+// value of a call: one row that the CAS announces in the EXECUTE reply and
+// sends only in reply to FETCH.
+func returnsCallValue(stmtType int) bool {
+	return stmtType == StmtCall || stmtType == StmtCallSP || stmtType == StmtEvaluate
+}
+
+// finishCall completes a CALL or EVALUATE that has just been executed as
+// query handle qh of the current session: it fetches the rows the reply
+// announced and did not carry, and returns them.
+//
+// With autocommit on, the CAS commits such a statement only when its last row
+// has been fetched, not when it runs. Without the FETCH, the work of the
+// procedure would stay uncommitted behind a successful Exec, and would be lost
+// if the connection closed next. If CAS_INFO still reports an open transaction
+// afterwards, finishCall commits it. The statement has run by then, so an
+// error from here leaves its outcome unknown and is never driver.ErrBadConn;
+// nothing is repeated.
+//
+// If the reply already reports that no transaction is open, the text held more
+// statements and a later one made the CAS commit all of them while it executed
+// the text. That closed the result of the CALL: there is nothing left to
+// commit, and a FETCH would be refused and open a new transaction. finishCall
+// then sends nothing and returns no rows; Exec succeeds, and rows.Next reports
+// the missing value.
+//
+// A ROLLBACK in the same text closes that result too, but the reply still
+// reports an open transaction. A FETCH would be refused, or would read the
+// result of a later statement as the value, so none is sent. infos, the
+// statements of the text, shows the ROLLBACK. The caller holds c.mu.
+func (c *conn) finishCall(qh int, columns []ColumnMetaData, stmtType int, infos []ResultInfo, total, have int) ([][]interface{}, error) {
+	if c.casInfo[0] == casInfoStatusOutTran {
+		return nil, nil
+	}
+	for _, info := range infos {
+		if info.StmtType == StmtRollbackWork {
+			total = have
 		}
-		return 0, fmt.Errorf("cubrid: LAST_INSERT_ID lookup failed after the statement ran: %w", err)
 	}
-	// FC=41 allocates a server-side query handle; close it immediately
-	// to avoid exhausting the CAS query-entry pool (default limit: 100).
-	if res.QueryHandle > 0 {
-		defer c.closeQueryHandle(res.QueryHandle, c.generation)
-	}
-	if len(res.Rows) == 0 || len(res.Rows[0]) == 0 {
-		return 0, nil
-	}
-	switch v := res.Rows[0][0].(type) {
-	case int64:
-		return v, nil
-	case string:
-		var n int64
-		for _, ch := range v {
-			if ch >= '0' && ch <= '9' {
-				n = n*10 + int64(ch-'0')
-			} else {
-				break
+	var fetched [][]interface{}
+	var missing error
+	for have+len(fetched) < total {
+		resp, err := c.roundTripBounded(WriteFetch(qh, have+len(fetched), defaultFetchSize, c.casInfo))
+		if err != nil {
+			return nil, c.afterCallErr("reading its value", err)
+		}
+		res, err := ParseFetch(resp, columns, stmtType)
+		if err != nil {
+			err = c.replyErr(err)
+			if c.autoCommit && c.casInfo[0] != casInfoStatusOutTran {
+				// The work of the CALL is uncommitted. The next request on this
+				// session would run in the same transaction.
+				c.retireTransport()
 			}
+			return nil, c.afterCallErr("reading its value", err)
 		}
-		return n, nil
-	default:
-		return 0, nil
+		if len(res.Rows) == 0 {
+			// The CALL ran, so its work is still committed below, but an empty
+			// result would pass for a CALL without a value.
+			missing = c.afterCallErr("reading its value", &OperationalError{CubridError{Code: -1,
+				Message: fmt.Sprintf("the server sent %d of %d announced rows", have+len(fetched), total)}})
+			break
+		}
+		fetched = append(fetched, res.Rows...)
 	}
+	if c.autoCommit && c.casInfo[0] != casInfoStatusOutTran {
+		resp, err := c.roundTripBounded(WriteEndTran(TxCommit, c.casInfo))
+		if err != nil {
+			return nil, c.afterCallErr("committing it", err)
+		}
+		if err := ParseSimpleResponse(resp); err != nil {
+			// The session may still hold the open transaction.
+			c.retireTransport()
+			return nil, c.afterCallErr("committing it", err)
+		}
+	}
+	if missing != nil {
+		return nil, missing
+	}
+	return fetched, nil
+}
+
+// roundTripBounded is roundTrip for the requests that the driver adds after a
+// statement has run. Like the FETCH of rows and like Commit, each is bounded by
+// the DSN readTimeout (when set) as well as by the request's deadline.
+func (c *conn) roundTripBounded(req []byte) ([]byte, error) {
+	if c.readTimeout > 0 {
+		deadline := time.Now().Add(c.readTimeout)
+		if !c.reqDeadline.IsZero() && c.reqDeadline.Before(deadline) {
+			deadline = c.reqDeadline
+		}
+		_ = c.setSocketDeadline(deadline)
+		defer func() { _ = c.setSocketDeadline(c.reqDeadline) }()
+	}
+	return c.roundTrip(req)
+}
+
+// queryTextLocked is execSQL for a query, whose rows the caller reads later.
+//
+// With autocommit on, the CAS commits a single SELECT when its last row has been
+// sent. After a text with several statements it does not: the transaction stays
+// open, and the work of the text would be lost if the connection closed next.
+// So the driver sends the COMMIT, as soon as no row is left to fetch.
+func (c *conn) queryTextLocked(query string) (*PrepareAndExecuteResult, error) {
+	res, err := c.execSQL(query)
+	if err != nil {
+		return nil, err
+	}
+	c.textUncommitted = c.textUncommitted ||
+		c.autoCommit && len(res.ResultInfos) > 1 && c.casInfo[0] != casInfoStatusOutTran
+	if len(res.Rows) >= res.TotalTupleCount || len(res.Rows) == 0 {
+		if err := c.commitTextIfReadLocked(0); err != nil {
+			return nil, err
+		}
+	}
+	return res, nil
+}
+
+// commitTextIfReadLocked commits the work that textUncommitted stands for. A
+// COMMIT closes the results of the session, so it is not sent while the
+// connection has more than own open rows: the rows that are closed last send
+// it. In a transaction of the caller, which can only have begun after the text
+// ran, Commit or Rollback decides instead. If the COMMIT fails, the connection
+// is retired, because the session may still hold the open transaction.
+func (c *conn) commitTextIfReadLocked(own int32) error {
+	if !c.textUncommitted || !c.autoCommit || c.openRows.Load() > own {
+		return nil
+	}
+	c.textUncommitted = false
+	resp, err := c.roundTripBounded(WriteEndTran(TxCommit, c.casInfo))
+	if err == nil {
+		err = ParseSimpleResponse(resp)
+	}
+	if err != nil {
+		c.retireTransport()
+		return c.afterRunErr("the statements ran, but", "committing them", err)
+	}
+	return nil
+}
+
+// closeCallHandle releases the handle of a CALL that finishCall failed for. It
+// must not hold back that error, so it is one exchange, bounded like the others.
+// It sends no CHECK_CAS first and never reconnects: if the CAS does not answer,
+// roundTrip retires the connection.
+func (c *conn) closeCallHandle(qh int) {
+	if c.closed {
+		return
+	}
+	if resp, err := c.roundTripBounded(WriteCloseReqHandle(qh, c.casInfo)); err == nil {
+		_ = c.replyErr(ParseSimpleResponse(resp))
+	}
+}
+
+// afterRunError is a failure that follows an executed statement. ctxErrOr keeps
+// it when the request's context has ended, because the caller must learn that
+// the statement ran. It never matches driver.ErrBadConn, on which database/sql
+// would run the statement again.
+type afterRunError struct {
+	msg   string
+	cause error
+}
+
+func (e *afterRunError) Error() string { return e.msg }
+func (e *afterRunError) Unwrap() error { return e.cause }
+
+// errCallValueClosed is what reading the value of a CALL or EVALUATE returns
+// when a later statement of the same text closed its result; see finishCall.
+var errCallValueClosed = &afterRunError{
+	msg: "cubrid: every statement of this query ran, do not run it again; " +
+		"with autocommit on, all work that it did not roll back is committed; " +
+		"the value of the CALL or EVALUATE is not available, because a later statement closed its result",
+}
+
+func (c *conn) afterCallErr(step string, err error) error {
+	return c.afterRunErr("the CALL ran, but", step, err)
+}
+
+// afterRunErr is the error for a step that failed after a statement had run.
+// ran says which.
+func (c *conn) afterRunErr(ran, step string, err error) error {
+	if ctxErr := c.requestErr(); ctxErr != nil {
+		return &afterRunError{fmt.Sprintf("cubrid: %s %s was interrupted: %v (%v)", ran, step, ctxErr, err), ctxErr}
+	}
+	if errors.Is(err, driver.ErrBadConn) {
+		err = &OperationalError{CubridError{Code: -1,
+			Message: "connection lost after the statement ran, while " + step + "; execution outcome unknown and unsafe to retry"}}
+	}
+	return &afterRunError{fmt.Sprintf("cubrid: %s %s failed: %v", ran, step, err), err}
 }
 
 // ─── driver.Conn ──────────────────────────────────────────────────────────────
@@ -686,6 +896,7 @@ func (c *conn) prepareLocked(query string) (driver.Stmt, error) {
 		stmtType:    res.StatementType,
 		bindCount:   res.BindCount,
 		columns:     res.Columns,
+		settings:    c.settings,
 	}, nil
 }
 
@@ -909,12 +1120,9 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []driver.Nam
 		return c.queryBoundLocked(ctx, query, values)
 	}
 
-	res, err := c.execSQL(query)
+	res, err := c.queryTextLocked(query)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
-		return nil, err
+		return nil, ctxErrOr(ctx, err)
 	}
 	// The reply has arrived, so the request completed: return its result
 	// even if ctx ended meanwhile. Only a request whose reply was still
@@ -927,6 +1135,7 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []driver.Nam
 		generation:   gen,
 		queryHandle:  res.QueryHandle,
 		columns:      res.Columns,
+		query:        query,
 		stmtType:     res.StatementType,
 		totalCount:   res.TotalTupleCount,
 		fetchedCount: len(res.Rows),
@@ -967,32 +1176,17 @@ func (c *conn) ExecContext(ctx context.Context, query string, args []driver.Name
 
 	res, err := c.execSQL(query)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
-		return nil, err
+		return nil, ctxErrOr(ctx, err)
 	}
 	// The reply has arrived, so the request completed: return its result
 	// even if ctx ended meanwhile. Only a request whose reply was still
 	// outstanding returns ctx's error (above).
 	gen := c.generation
-
-	var affected int64
-	for _, info := range res.ResultInfos {
-		affected += int64(info.ResultCount)
-	}
-
-	var lastID int64
-	var lastIDErr error
-	if res.StatementType == StmtInsert {
-		lastID, lastIDErr = c.fetchLastInsertID()
-	}
-
-	if res.QueryHandle > 0 {
+	result, err := c.execResultLocked(gen, query, nil, res.StatementType, res.ResultInfos, nil)
+	if res.QueryHandle > 0 && err == nil {
 		c.closeQueryHandle(res.QueryHandle, gen)
 	}
-
-	return &result{lastInsertID: lastID, lastInsertIDErr: lastIDErr, rowsAffected: affected}, nil
+	return result, err
 }
 
 // ServerVersion returns the CUBRID engine version string.

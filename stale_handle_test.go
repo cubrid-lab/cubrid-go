@@ -1,7 +1,9 @@
 package cubrid
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"database/sql/driver"
 	"encoding/binary"
@@ -64,6 +66,13 @@ type fakeCAS struct {
 	// executeBodies records the body (after the function code) of every
 	// EXECUTE request, in order, so tests can check the bound values.
 	executeBodies [][]byte
+	// replay, when set, answers with a recorded session instead of the
+	// hand-built replies below; see replay_test.go.
+	replay *sessionReplay
+	// tls, set with setTLS, makes this a broker with SSL=ON: it refuses a
+	// plain client hello and serves each session over TLS. Without it, the
+	// broker refuses a TLS hello, as one with SSL=OFF does.
+	tls *tls.Config
 }
 
 func newFakeCAS(t *testing.T) *fakeCAS {
@@ -90,6 +99,18 @@ func newFakeCAS(t *testing.T) *fakeCAS {
 		}
 	}()
 	return f
+}
+
+func (f *fakeCAS) setTLS(config *tls.Config) {
+	f.mu.Lock()
+	f.tls = config
+	f.mu.Unlock()
+}
+
+func (f *fakeCAS) tlsConfig() *tls.Config {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.tls
 }
 
 func (f *fakeCAS) port() int { return f.l.Addr().(*net.TCPAddr).Port }
@@ -133,13 +154,36 @@ func (f *fakeCAS) waitFor(entry string) {
 
 func (f *fakeCAS) serve(session int, nc net.Conn) {
 	defer func() { _ = nc.Close() }()
-	if _, err := io.ReadFull(nc, make([]byte, 10)); err != nil { // ClientInfoExchange
+	hello := make([]byte, 10) // ClientInfoExchange
+	if _, err := io.ReadFull(nc, hello); err != nil {
+		return
+	}
+	if wantsTLS := bytes.HasPrefix(hello, []byte("CUBRS")); wantsTLS != (f.tlsConfig() != nil) {
+		_, _ = nc.Write(brokerReply(-1103))
 		return
 	}
 	if _, err := nc.Write([]byte{0, 0, 0, 0}); err != nil { // CAS on this socket
 		return
 	}
+	f.serveSession(session, nc)
+}
+
+// brokerReply is the broker's 4-byte answer to the client hello.
+func brokerReply(code int32) []byte {
+	return binary.BigEndian.AppendUint32(nil, uint32(code))
+}
+
+// serveSession serves a CAS session on nc, starting with the TLS handshake if
+// the broker uses TLS.
+func (f *fakeCAS) serveSession(session int, nc net.Conn) {
+	if config := f.tlsConfig(); config != nil {
+		nc = tls.Server(nc, config)
+	}
 	if _, err := io.ReadFull(nc, make([]byte, len(WriteOpenDatabase("", "", "")))); err != nil {
+		return
+	}
+	if f.replay != nil {
+		f.replay.serve(nc)
 		return
 	}
 	open := newPacketWriter()
@@ -649,10 +693,11 @@ func TestStalePreparedRowsAreNotFetchedOnNewSession(t *testing.T) {
 }
 
 // TestExecDropsInsertHandleWhenLastInsertIDReconnects covers ExecContext when
-// the CAS goes away between the INSERT and the LAST_INSERT_ID() lookup, so
-// fetchLastInsertID reconnects. The INSERT's handle belongs to the earlier
-// session and must be dropped: sending CLOSE_REQ for it on the new session
-// could close a live statement that has the same number there (#43).
+// the CAS goes away between the INSERT and the lookup of its key, so the driver
+// reconnects. The INSERT's handle belongs to the earlier session and must be
+// dropped: sending CLOSE_REQ for it on the new session could close a live
+// statement that has the same number there (#43). The new session does not know
+// the key either, so LastInsertId is an error.
 func TestExecDropsInsertHandleWhenLastInsertIDReconnects(t *testing.T) {
 	f := newFakeCAS(t)
 	f.dropAfterInsert = true
@@ -662,8 +707,12 @@ func TestExecDropsInsertHandleWhenLastInsertIDReconnects(t *testing.T) {
 	}
 	c := dc.(*conn)
 
-	if _, err := c.ExecContext(context.Background(), "INSERT INTO t (v) VALUES (1)", nil); err != nil {
+	res, err := c.ExecContext(context.Background(), "INSERT INTO t (v) VALUES (1)", nil)
+	if err != nil {
 		t.Fatalf("ExecContext: %v", err)
+	}
+	if id, err := res.LastInsertId(); !errors.Is(err, errKeySessionLost) {
+		t.Errorf("LastInsertId = %d, %v; want an error", id, err)
 	}
 	if err := c.Close(); err != nil {
 		t.Fatalf("conn Close: %v", err)
@@ -673,15 +722,8 @@ func TestExecDropsInsertHandleWhenLastInsertIDReconnects(t *testing.T) {
 	if got := sessionLog(f.entries(), "s1"); len(got) != 1 || got[0] != "s1 PREPARE_AND_EXECUTE INSERT INTO t (v) VALUES (1)" {
 		t.Fatalf("first session received %q, want only the INSERT", got)
 	}
-	// If the INSERT's handle were sent, it would show up as a second
-	// "s2 CLOSE_REQ SELECT LAST_INSERT_ID()" line: both handles are number 1,
-	// and on the new session number 1 is the LAST_INSERT_ID() query.
 	got := sessionLog(f.entries(), "s2")
-	want := []string{
-		"s2 PREPARE_AND_EXECUTE SELECT LAST_INSERT_ID()",
-		"s2 CLOSE_REQ SELECT LAST_INSERT_ID()",
-		"s2 CON_CLOSE",
-	}
+	want := []string{"s2 CON_CLOSE"}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("new session received %q, want %q", got, want)
 	}

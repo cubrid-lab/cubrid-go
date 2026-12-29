@@ -25,7 +25,7 @@ func collectionMeta(first, elem byte, name string) []byte {
 		w.writeInt(int32(len(s) + 1)) // #nosec G115 -- short test names
 		w.writeRawBytes(append([]byte(s), 0))
 	}
-	w.writeByte(1) // nullable
+	w.writeByte(0) // nullable
 	w.writeInt(0)  // default length
 	w.writeFiller(7)
 	return w.toBytes()
