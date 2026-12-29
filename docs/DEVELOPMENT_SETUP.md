@@ -40,6 +40,11 @@ tables named `go_test_<purpose>_<random hex>` with a plain `CREATE TABLE` and dr
 `t.Cleanup`; it never drops or reuses a pre-existing table (such as a fixed `go_test_basic`), and a
 failing cleanup `DROP` fails the test.
 
+`TestDialectorIntegration` also runs the live tests of the GORM dialector, which `./...` does not
+reach. They are in `dialector/` behind the build tag `integration`, use the same DSN, and name their
+tables `go_test_<random hex>_<model>`. To run them alone:
+`(cd dialector && go test -tags integration -v -run Integration ./...)`.
+
 Use a disposable test DB only. Ordinary CI runs the integration tests against a single CUBRID 11.4 server (the moving `11.4` image tag; the job summary records the image digest and engine version). That is not evidence for 10.x, 11.0 or 11.2, and not comprehensive 10.2–11.4 evidence; no job that runs on pull requests covers the older versions. The manual workflow [`release-preflight.yml`](../.github/workflows/release-preflight.yml) runs the same live tests on 10.2, 11.0, 11.2 and 11.4 for one release candidate commit (see [RELEASE_PROCESS.md](RELEASE_PROCESS.md#3-preflight-and-merge)). CI fails the job if no `Integration` test passes or if a top-level live test is skipped. Record actual test names/case counts, Go version, database version and skips. An integration test job that executes zero meaningful queries is not passing DB evidence. Do not infer that a healthy container alone establishes correctness.
 
 ## Integration with the ORM and distribution

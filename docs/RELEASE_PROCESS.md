@@ -164,7 +164,8 @@ It has read access only and never tags or publishes. For that exact commit it ru
 
 - `go vet` and the offline tests with the race detector, for the driver and the dialector
 - the live tests with the race detector on CUBRID 10.2, 11.0, 11.2 and 11.4. A run fails when no
-  live test passed, when one was skipped, or when the server is not the expected version
+  live test passed, when one was skipped, or when the server is not the expected version. The live
+  tests of the dialector are part of this, without the race detector
 - a query from an empty Go module that requires the commit without a `replace` line
 
 Only the `gate` job counts: a failed, skipped or cancelled job is not a pass. Each live job keeps

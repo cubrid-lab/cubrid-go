@@ -22,7 +22,8 @@ Common issues and solutions when using cubrid-go.
   - [DDL statements auto-commit](#ddl-statements-auto-commit)
   - [Connection left in non-autocommit mode](#connection-left-in-non-autocommit-mode)
 - [GORM Issues](#gorm-issues)
-  - [ON CONFLICT / upsert silently ignored](#on-conflict--upsert-silently-ignored)
+  - [unsupported ON CONFLICT](#unsupported-on-conflict)
+  - [Limit or Order on Update and Delete](#limit-or-order-on-update-and-delete)
   - [BOOLEAN field stored as SMALLINT](#boolean-field-stored-as-smallint)
   - [AutoMigrate fails on existing table](#automigrate-fails-on-existing-table)
   - [AUTOINCREMENT vs AUTO_INCREMENT](#autoincrement-vs-auto_increment)
@@ -361,23 +362,28 @@ connection switched to autocommit after its first transaction.
 
 ## GORM Issues
 
-### ON CONFLICT / upsert silently ignored
+### unsupported ON CONFLICT
 
-GORM's `OnConflict` clause is silently dropped because CUBRID doesn't support it:
+The dialector sends GORM's `OnConflict` as `INSERT ... ON DUPLICATE KEY UPDATE`. An error such as
 
-```go
-// This is just a plain INSERT — ON CONFLICT is ignored
-db.Clauses(clause.OnConflict{...}).Create(&record)
+```
+cubrid: unsupported ON CONFLICT: a conflict target other than the primary key is not supported
 ```
 
-**Workaround**: Use raw SQL:
+means that CUBRID has no such form. Nothing was sent. CUBRID updates the row on a clash with any unique key of the table; if that is what you want, remove `Columns`. [Upserts](GORM.md#upserts) lists the rules.
+
+cubrid-go v0.3.0 and earlier drop `OnConflict` silently and send a plain `INSERT`. There, use raw SQL and bind the value twice:
 
 ```go
 db.Exec(`
     INSERT INTO users (email, name) VALUES (?, ?)
-    ON DUPLICATE KEY UPDATE name = VALUES(name)
-`, email, name)
+    ON DUPLICATE KEY UPDATE name = ?
+`, email, name, name)
 ```
+
+### Limit or Order on Update and Delete
+
+cubrid-go v0.3.0 and earlier drop `Limit` and `Order` on `Update` and `Delete`, so **every matching row changes**. Later versions apply them, or return an error for a form that CUBRID cannot run: see [Limited updates and deletes](GORM.md#limited-updates-and-deletes).
 
 ### BOOLEAN field stored as SMALLINT
 
