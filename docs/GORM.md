@@ -396,6 +396,21 @@ tx.RollbackTo("before_import")
 
 The name can have letters `A` to `Z`, digits and underscores, and does not start with a digit. Any other name returns an error and is not sent.
 
+**When the context of the nested transaction ends.** The rollback to the savepoint is still sent, and it may go on for up to 30 seconds after the end of the context:
+
+```go
+ctx, cancel := context.WithTimeout(ctx, time.Second)
+defer cancel()
+err := tx.WithContext(ctx).Transaction(func(nested *gorm.DB) error {
+    // work that the outer transaction can do without
+})
+```
+
+- If the context ends between two statements, only the nested work is undone, and the outer transaction can go on.
+- If it ends **while a statement runs**, the driver gives up the connection, because it cannot know whether the server ran the statement. Then the whole transaction is lost, also its outer part.
+
+**When the rollback to a savepoint fails**, for example because the connection is lost or no savepoint has this name, the dialector rolls back the whole transaction. Otherwise the outer transaction would commit work that was meant to be undone. GORM does not return the error of the rollback in a nested `db.Transaction`. Each later statement and the commit of the outer transaction return `sql.ErrTxDone` (`sql: transaction has already been committed or rolled back`). `tx.RollbackTo` returns an error that contains `the whole transaction is rolled back`.
+
 In cubrid-go v0.3.0 and earlier, a nested `db.Transaction`, `SavePoint` and `RollbackTo` return `unsupported driver`. `DisableNestedTransaction: true` in `gorm.Config` turns the savepoints off: the inner work then belongs to the outer transaction.
 
 ---

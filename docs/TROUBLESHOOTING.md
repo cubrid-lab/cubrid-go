@@ -25,6 +25,7 @@ Common issues and solutions when using cubrid-go.
   - [unsupported ON CONFLICT](#unsupported-on-conflict)
   - [Existing row, whose primary key is not known](#existing-row-whose-primary-key-is-not-known)
   - [Limit or Order on Update and Delete](#limit-or-order-on-update-and-delete)
+  - [transaction has already been committed or rolled back, after a nested transaction](#transaction-has-already-been-committed-or-rolled-back-after-a-nested-transaction)
   - [BOOLEAN field stored as SMALLINT](#boolean-field-stored-as-smallint)
   - [AutoMigrate fails on existing table](#automigrate-fails-on-existing-table)
   - [AUTOINCREMENT vs AUTO_INCREMENT](#autoincrement-vs-auto_increment)
@@ -393,6 +394,10 @@ You saved a record together with a new related record that is already in the tab
 ### Limit or Order on Update and Delete
 
 cubrid-go v0.3.0 and earlier drop `Limit` and `Order` on `Update` and `Delete`, so **every matching row changes**. Later versions apply them, or return an error for a form that CUBRID cannot run: see [Limited updates and deletes](GORM.md#limited-updates-and-deletes).
+
+### transaction has already been committed or rolled back, after a nested transaction
+
+The rollback to the savepoint of a nested `db.Transaction` failed, so the dialector rolled back the whole transaction. Nothing of it is stored: run it again. A usual cause is a context that ended while a statement of the nested transaction was running. See [Nested Transactions and Savepoints](GORM.md#nested-transactions-and-savepoints).
 
 ### BOOLEAN field stored as SMALLINT
 

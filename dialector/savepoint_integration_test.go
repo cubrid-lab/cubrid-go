@@ -3,9 +3,11 @@
 package dialector
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	cubrid "github.com/cubrid-lab/cubrid-go"
 	"gorm.io/gorm"
@@ -41,6 +43,86 @@ func TestNestedTransactionIntegration(t *testing.T) {
 	}
 	if got := fmt.Sprint(names); got != "[outer second]" {
 		t.Errorf("committed rows %s, want [outer second]", got)
+	}
+}
+
+// The context of a nested transaction ends. Between two statements, only the
+// nested work is undone. While a statement waits for a lock, the driver gives up
+// the connection, so the outer transaction cannot commit.
+func TestEndedNestedContextIntegration(t *testing.T) {
+	db := openLive(t)
+	createLiveTable(t, db, &liveRow{}, "id INT AUTO_INCREMENT PRIMARY KEY, kind VARCHAR(16), name VARCHAR(16)")
+	locked := liveRow{Name: "locked"}
+	if err := db.Create(&locked).Error; err != nil {
+		t.Fatal(err)
+	}
+	blocker := db.Begin()
+	defer blocker.Rollback()
+	if err := blocker.Model(&locked).Update("kind", "k").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(waitForLock bool) (nested, outer error) {
+		outer = db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Create(&liveRow{Name: "outer"}).Error; err != nil {
+				return err
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			nested = tx.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+				if err := tx.Create(&liveRow{Name: "nested"}).Error; err != nil {
+					return err
+				}
+				if !waitForLock {
+					<-ctx.Done()
+				}
+				return tx.Model(&locked).Update("kind", "n").Error
+			})
+			return nil
+		})
+		return nested, outer
+	}
+	check := func(step, want string) {
+		t.Helper()
+		var names []string
+		if err := openLiveLike(t, db).Model(&liveRow{}).Order("id").Pluck("name", &names).Error; err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprint(names); got != want {
+			t.Errorf("%s: committed rows %s, want %s", step, got, want)
+		}
+	}
+
+	nested, outer := run(false)
+	if !errors.Is(nested, context.DeadlineExceeded) || outer != nil {
+		t.Errorf("between statements: nested error %v, outer error %v", nested, outer)
+	}
+	check("between statements", "[locked outer]")
+
+	nested, outer = run(true)
+	if nested == nil || outer == nil {
+		t.Errorf("during a statement: nested error %v, outer error %v", nested, outer)
+	}
+	check("during a statement", "[locked outer]")
+}
+
+// If the server refuses the rollback to a savepoint, nothing is committed.
+func TestRefusedRollbackToIntegration(t *testing.T) {
+	db := openLive(t)
+	createLiveTable(t, db, &liveRow{}, "id INT AUTO_INCREMENT PRIMARY KEY, kind VARCHAR(16), name VARCHAR(16)")
+	tx := db.Begin()
+	if err := tx.Create(&liveRow{Name: "a"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.RollbackTo("never_set").Error; err == nil {
+		t.Error("the rollback to an unknown savepoint returned no error")
+	}
+	if err := tx.Commit().Error; err == nil {
+		t.Error("the commit returned no error")
+	}
+	var count int64
+	if err := db.Model(&liveRow{}).Count(&count).Error; err != nil || count != 0 {
+		t.Errorf("%d rows, error %v, want none", count, err)
 	}
 }
 

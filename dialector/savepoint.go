@@ -1,8 +1,10 @@
 package dialector
 
 import (
+	"context"
 	"fmt"
 	"regexp"
+	"time"
 
 	"gorm.io/gorm"
 )
@@ -14,19 +16,64 @@ var _ gorm.SavePointerDialectorInterface = (*Dialector)(nil)
 // sp1234, match.
 var savepointName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+// savepointRollbackLimit is how long a rollback to a savepoint may go on after
+// the context of the nested transaction has ended. It is a variable only so that
+// tests can lower it.
+var savepointRollbackLimit = 30 * time.Second
+
 // SavePoint creates a savepoint. GORM calls it for a nested transaction.
 func (d *Dialector) SavePoint(tx *gorm.DB, name string) error {
 	return execSavepoint(tx, "SAVEPOINT ", name)
 }
 
 // RollbackTo undoes the work since the savepoint. The transaction stays open.
+//
+// The end of tx's context is often the reason for the rollback, so it does not
+// stop the rollback. If the rollback fails, the work is still in the
+// transaction, and GORM drops the error of a nested one. So RollbackTo then
+// rolls back the whole transaction, and a later Commit returns an error.
 func (d *Dialector) RollbackTo(tx *gorm.DB, name string) error {
-	return execSavepoint(tx, "ROLLBACK TO SAVEPOINT ", name)
+	if err := checkSavepointName(name); err != nil {
+		return err
+	}
+	ctx, cancel := outlive(tx.Statement.Context, savepointRollbackLimit)
+	defer cancel()
+	session := tx.WithContext(ctx)
+	session.Error = nil // GORM sends nothing for a handle that has an error
+	err := execSavepoint(session, "ROLLBACK TO SAVEPOINT ", name)
+	if _, inTransaction := tx.Statement.ConnPool.(gorm.TxCommitter); err == nil || !inTransaction {
+		return err
+	}
+	_ = tx.WithContext(ctx).Rollback() // if this fails too, database/sql still refuses a Commit
+	return fmt.Errorf("cubrid: cannot roll back to savepoint %s, so the whole transaction is rolled back: %w", name, err)
+}
+
+// outlive returns a context with the values of parent that ends limit after
+// parent has ended.
+func outlive(parent context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	stop := context.AfterFunc(parent, func() {
+		timer := time.NewTimer(limit)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			cancel()
+		case <-ctx.Done():
+		}
+	})
+	return ctx, func() { stop(); cancel() }
 }
 
 func execSavepoint(tx *gorm.DB, command, name string) error {
+	if err := checkSavepointName(name); err != nil {
+		return err
+	}
+	return tx.Exec(command + name).Error
+}
+
+func checkSavepointName(name string) error {
 	if !savepointName.MatchString(name) {
 		return fmt.Errorf("cubrid: invalid savepoint name %q: use letters, digits and underscores", name)
 	}
-	return tx.Exec(command + name).Error
+	return nil
 }
