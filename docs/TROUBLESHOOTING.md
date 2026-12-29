@@ -23,6 +23,7 @@ Common issues and solutions when using cubrid-go.
   - [Connection left in non-autocommit mode](#connection-left-in-non-autocommit-mode)
 - [GORM Issues](#gorm-issues)
   - [unsupported ON CONFLICT](#unsupported-on-conflict)
+  - [Existing row, whose primary key is not known](#existing-row-whose-primary-key-is-not-known)
   - [Limit or Order on Update and Delete](#limit-or-order-on-update-and-delete)
   - [BOOLEAN field stored as SMALLINT](#boolean-field-stored-as-smallint)
   - [AutoMigrate fails on existing table](#automigrate-fails-on-existing-table)
@@ -380,6 +381,14 @@ db.Exec(`
     ON DUPLICATE KEY UPDATE name = ?
 `, email, name, name)
 ```
+
+### Existing row, whose primary key is not known
+
+```
+cubrid: a new row for countries has the same unique key as an existing row, whose primary key is not known, so City.Country cannot be linked; load the existing row and link that
+```
+
+You saved a record together with a new related record that is already in the table under a unique key. GORM would write the foreign key 0. Load the existing row and link that one: see [Related records that are already there](GORM.md#related-records-that-are-already-there).
 
 ### Limit or Order on Update and Delete
 

@@ -578,14 +578,54 @@ db.Clauses(clause.OnConflict{
 - **Any unique key counts.** CUBRID updates the row that has the same value in the primary key **or in any other unique key**. So only the primary key is accepted as a target in `Columns`. Another target, `OnConstraint`, `Where` and `TargetWhere` return an error. Leave `Columns` out if a clash on any unique key may update the row.
 - `DoNothing: true` sets the primary key to itself, so the existing row does not change.
 - `excluded.column` inside `gorm.Expr` returns an error: CUBRID has no way to name the row being inserted. `AssignmentColumns`, `Assignments` and `UpdateAll` work, because the dialector sends the value a second time.
-- **Structs are sent one row per statement**, so the rows of a slice can have different values, and a slice costs one round trip per row. GORM's default transaction keeps them together; with `SkipDefaultTransaction`, a failing row leaves the earlier ones written.
+- **Structs are sent one row per statement**, so the rows of a slice can have different values, and a slice costs one round trip per row. GORM's SQL log shows only the last of these statements, with the row count of all of them.
+- **A failing row can leave the rows before it written.** Only GORM's default transaction undoes them. GORM starts none with `SkipDefaultTransaction`, nor inside `db.Transaction` or after `db.Begin`. There, return the error from the `db.Transaction` function, or call `Rollback`. If your code handles the error and commits, the earlier rows stay.
 - Maps, and `DryRun` or `ToSQL`, still use one statement. There, a column to update must have the same value in every row, or the call returns an error.
-- A generated ID is not filled in for a duplicate: the field stays zero. `RowsAffected` counts 1 for an inserted row, 2 for an updated one and 0 for a duplicate with `DoNothing`.
+- A generated ID is not filled in for a duplicate: the field stays zero.
+- For structs, `RowsAffected` counts 1 for an inserted row, 2 for an updated one and 0 for a duplicate with `DoNothing`. After an error it can include rows that a rollback has undone. For maps it is the number that the server returns, which is 2 for a duplicate with `DoNothing` too, so do not use it there to tell whether a row was inserted.
 
 GORM adds `OnConflict` by itself in two places, so these rules apply there too:
 
-- `Save` with a slice, or with a primary key that is not in the table. A clash with another unique key updates that other row.
-- Saving associations. A related record that is already there is left as it is, or gets the new foreign key. If it clashes on a unique key while its primary key is zero, the field stays zero, so load such records before you link them.
+- `Save` with a slice, or with a primary key when its `UPDATE` matched no row. See [`Save` and rows that the `UPDATE` does not match](#save-and-rows-that-the-update-does-not-match).
+- Saving associations. A related record that is already there is left as it is, or gets the new foreign key. See [Related records that are already there](#related-records-that-are-already-there).
+
+#### `Save` and rows that the `UPDATE` does not match
+
+`Save` of a struct with a primary key sends an `UPDATE`. If that matched 0 rows, **for any reason**, GORM sends the row again as an upsert that updates all columns. The upsert does not repeat your conditions. GORM does this with other databases too. So:
+
+| Why the `UPDATE` matched no row | What the upsert does |
+|:-----|:-------|
+| No row has this primary key | inserts the row; if it clashes with another unique key, it updates **that other row** |
+| `Where("version = ?", 1).Save(&row)`, and someone else has raised the version | overwrites the row of the other writer, without an error |
+| The row is soft-deleted | overwrites it, and restores it, because `deleted_at` becomes `NULL` |
+
+To write only if the condition holds, use `Updates` and check the count:
+
+```go
+tx := db.Model(&row).Where("version = ?", 1).Select("*").Updates(&row)
+if tx.Error == nil && tx.RowsAffected == 0 {
+    // the row is gone, soft-deleted or has another version
+}
+```
+
+#### Related records that are already there
+
+If a new record clashes on a unique key while its own primary key is zero, the dialector does not know the primary key of the existing row. When GORM needs that key as the foreign key of another row, the call returns an error, because the foreign key would be 0:
+
+```go
+// "kr" is already in countries, where code is unique.
+db.Create(&City{Name: "Seoul", Country: &Country{Code: "kr"}}) // error, no city is inserted
+
+var country Country
+if err := db.Where("code = ?", "kr").First(&country).Error; err != nil {
+    return err
+}
+db.Create(&City{Name: "Seoul", Country: &country})
+```
+
+- The same holds for `many2many` records, and for the children of a record that you upsert yourself. Rows that were written before the error stay unless the transaction is rolled back, as described above.
+- There is no error when no foreign key needs the unknown value: for example for a has-many child, which gets the foreign key of its parent, or for a foreign key that refers to a column other than the primary key.
+- A record that has a primary key of its own, but clashes with another row on a different unique key, is **not** detected. The foreign key then has the primary key that you gave, and no row may have it. Load such records before you link them too.
 
 ### Limited updates and deletes
 

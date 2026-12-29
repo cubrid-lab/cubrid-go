@@ -67,6 +67,9 @@ func (d *Dialector) Initialize(db *gorm.DB) error {
 	if err := registerLimitChecks(db); err != nil {
 		return fmt.Errorf("cubrid: register limit checks: %w", err)
 	}
+	if err := registerLinkedRows(db); err != nil {
+		return fmt.Errorf("cubrid: register linked row callbacks: %w", err)
+	}
 	if err := db.Callback().Create().Replace("gorm:create", createRowByRow(callbacks.Create(config))); err != nil {
 		return fmt.Errorf("cubrid: register create callback: %w", err)
 	}

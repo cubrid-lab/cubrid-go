@@ -260,3 +260,41 @@ func TestAssociationSaveIntegration(t *testing.T) {
 		t.Fatalf("pets %s, want %s", got, want)
 	}
 }
+
+type liveCountry struct {
+	ID   int `gorm:"primaryKey;autoIncrement"`
+	Code string
+}
+
+type liveCity struct {
+	ID        int `gorm:"primaryKey;autoIncrement"`
+	Name      string
+	CountryID int
+	Country   *liveCountry
+}
+
+// A related record that clashes on a unique key has no known primary key. It is
+// an error to link it, so no row gets the foreign key 0.
+func TestDuplicateRelatedRowIntegration(t *testing.T) {
+	db := openLive(t)
+	createLiveTable(t, db, &liveCountry{}, "id INT AUTO_INCREMENT PRIMARY KEY, code VARCHAR(16) UNIQUE")
+	createLiveTable(t, db, &liveCity{}, "id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(16), country_id INT")
+	country := liveCountry{Code: "kr"}
+	if err := db.Create(&liveCity{Name: "a", Country: &country}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&liveCity{Name: "b", Country: &liveCountry{Code: "kr"}}).Error; err == nil {
+		t.Error("linking a duplicate returned no error")
+	}
+	if err := db.Create(&liveCity{Name: "c", Country: &country}).Error; err != nil {
+		t.Errorf("linking the existing row: %v", err)
+	}
+	var cities []liveCity
+	if err := db.Order("name").Find(&cities).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(cities) != 2 || cities[0].Name != "a" || cities[1].Name != "c" ||
+		country.ID == 0 || cities[0].CountryID != country.ID || cities[1].CountryID != country.ID {
+		t.Fatalf("cities %+v, want a and c with the country %d", cities, country.ID)
+	}
+}

@@ -134,11 +134,13 @@ func isPrimaryKey(stmt *gorm.Statement, columns []clause.Column) bool {
 //   - CUBRID cannot refer to the row being inserted, so rows that differ in an
 //     updated column, such as children of different parents in an association
 //     save, cannot share one ON DUPLICATE KEY UPDATE.
-//   - A duplicate uses up a generated ID that no row gets, and drivers up to
-//     v0.3.0 return that ID from LastInsertId. The duplicate is visible only per
-//     statement: CUBRID reports 2 affected rows for it.
+//   - A duplicate is visible only per statement: CUBRID reports 2 affected rows
+//     for it. It uses up a generated ID that no row gets, which drivers up to
+//     v0.3.0 return from LastInsertId; later ones return 0.
 //
-// GORM's default transaction keeps the rows atomic.
+// Only GORM's default transaction keeps the rows together. With
+// SkipDefaultTransaction, and in a transaction that the application began, the
+// rows before a failing one stay unless the application rolls back.
 func createRowByRow(create func(*gorm.DB)) func(*gorm.DB) {
 	return func(db *gorm.DB) {
 		stmt := db.Statement
@@ -190,7 +192,8 @@ func createRowByRow(create func(*gorm.DB)) func(*gorm.DB) {
 }
 
 // createRow creates the struct in stmt.ReflectValue and, for a duplicate,
-// takes back the ID GORM filled in: it belongs to no row.
+// takes back the ID GORM filled in: it belongs to no row. If GORM is about to
+// use that ID as a foreign key, the duplicate is an error.
 func createRow(db *gorm.DB, create func(*gorm.DB), conflict clause.Clause) {
 	stmt := db.Statement
 	row := stmt.ReflectValue
@@ -200,6 +203,8 @@ func createRow(db *gorm.DB, create func(*gorm.DB), conflict clause.Clause) {
 		_, generated = key.ValueOf(stmt.Context, row)
 	}
 
+	// GORM leaves the count of the row before when this one fails.
+	db.RowsAffected = 0
 	create(db)
 
 	const duplicate = 2
@@ -208,6 +213,7 @@ func createRow(db *gorm.DB, create func(*gorm.DB), conflict clause.Clause) {
 	}
 	if generated {
 		_ = db.AddError(key.Set(stmt.Context, row, reflect.Zero(key.FieldType).Interface()))
+		_ = db.AddError(checkNotLinked(stmt, row))
 	}
 	if onConflict, ok := conflict.Expression.(clause.OnConflict); ok && onConflict.DoNothing {
 		db.RowsAffected = 0
