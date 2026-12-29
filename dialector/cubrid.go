@@ -30,6 +30,8 @@ import (
 type Dialector struct {
 	DSN  string
 	conn gorm.ConnPool
+
+	owners int32 // see namesArePerOwner
 }
 
 // Open creates a new CUBRID dialector from a DSN string.
@@ -114,22 +116,16 @@ func (d *Dialector) BindVarTo(writer clause.Writer, stmt *gorm.Statement, v inte
 	_ = writer.WriteByte('?')
 }
 
-// QuoteTo writes a CUBRID-quoted identifier using double-quotes.
+// QuoteTo writes a CUBRID-quoted identifier using double-quotes. A dot stands
+// between an owner and a table, or between a table and a column, so the parts
+// are quoted one by one.
 func (d *Dialector) QuoteTo(writer clause.Writer, str string) {
-	_ = writer.WriteByte('"')
-	if strings.Contains(str, `"`) {
-		// Escape embedded double-quotes.
-		parts := strings.Split(str, `"`)
-		for i, p := range parts {
-			if i > 0 {
-				_, _ = writer.WriteString(`""`)
-			}
-			_, _ = writer.WriteString(p)
+	for i, part := range strings.Split(str, ".") {
+		if i > 0 {
+			_ = writer.WriteByte('.')
 		}
-	} else {
-		_, _ = writer.WriteString(str)
+		_, _ = writer.WriteString(`"` + strings.ReplaceAll(part, `"`, `""`) + `"`)
 	}
-	_ = writer.WriteByte('"')
 }
 
 // Explain returns the SQL with arguments interpolated (for logging/debugging).
@@ -225,12 +221,6 @@ func (m *Migrator) AutoMigrate(dst ...interface{}) error {
 	return m.Migrator.AutoMigrate(dst...)
 }
 
-// CurrentDatabase returns the name of the current database.
-func (m *Migrator) CurrentDatabase() (name string) {
-	_ = m.DB.Raw("SELECT DATABASE()").Row().Scan(&name)
-	return
-}
-
 // CreateTable creates a table for each provided model.
 func (m *Migrator) CreateTable(dst ...interface{}) error {
 	for _, d := range dst {
@@ -239,69 +229,6 @@ func (m *Migrator) CreateTable(dst ...interface{}) error {
 		}
 	}
 	return nil
-}
-
-// HasTable returns true if the named table exists.
-func (m *Migrator) HasTable(dst interface{}) bool {
-	var count int64
-	var tableName string
-	if name, ok := dst.(string); ok {
-		tableName = name
-	} else {
-		stmt := &gorm.Statement{DB: m.DB}
-		if err := stmt.Parse(dst); err == nil {
-			tableName = stmt.Table
-		} else {
-			tableName = fmt.Sprintf("%v", dst)
-		}
-	}
-	m.DB.Raw(
-		"SELECT COUNT(*) FROM db_class WHERE class_name = ? AND is_system_class = 'NO'",
-		tableName,
-	).Scan(&count)
-	return count > 0
-}
-
-// HasColumn returns true if the named column exists on the table.
-func (m *Migrator) HasColumn(dst interface{}, columnName string) bool {
-	var count int64
-	var tableName string
-	if name, ok := dst.(string); ok {
-		tableName = name
-	} else {
-		stmt := &gorm.Statement{DB: m.DB}
-		if err := stmt.Parse(dst); err == nil {
-			tableName = stmt.Table
-		} else {
-			tableName = fmt.Sprintf("%v", dst)
-		}
-	}
-	m.DB.Raw(
-		`SELECT COUNT(*) FROM db_attribute WHERE class_name = ? AND attr_name = ?`,
-		tableName, columnName,
-	).Scan(&count)
-	return count > 0
-}
-
-// HasIndex returns true if the named index exists on the table.
-func (m *Migrator) HasIndex(dst interface{}, indexName string) bool {
-	var count int64
-	var tableName string
-	if name, ok := dst.(string); ok {
-		tableName = name
-	} else {
-		stmt := &gorm.Statement{DB: m.DB}
-		if err := stmt.Parse(dst); err == nil {
-			tableName = stmt.Table
-		} else {
-			tableName = fmt.Sprintf("%v", dst)
-		}
-	}
-	m.DB.Raw(
-		`SELECT COUNT(*) FROM db_index WHERE class_name = ? AND index_name = ?`,
-		tableName, indexName,
-	).Scan(&count)
-	return count > 0
 }
 
 // FullDataTypeOf returns the full column definition including constraints.
