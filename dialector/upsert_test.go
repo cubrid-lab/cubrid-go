@@ -120,6 +120,19 @@ func TestUpsertSendsOneRowPerStatement(t *testing.T) {
 	}
 }
 
+// RowsAffected leaves out the row that failed, and the rows after it are not sent.
+func TestUpsertRowsAffectedAfterFailure(t *testing.T) {
+	for failAt, want := range map[int]int64{1: 0, 2: 1, 3: 2} {
+		pool := &recordingPool{replies: []execReply{{11, 1}, {12, 1}, {13, 1}}, failAt: failAt}
+		rows := []upsertTag{{Name: "a"}, {Name: "b"}, {Name: "c"}}
+		tx := openPool(t, pool, gorm.Config{}).Clauses(clause.OnConflict{DoNothing: true}).Create(&rows)
+		if tx.Error == nil || tx.RowsAffected != want || len(pool.sent) != failAt {
+			t.Errorf("statement %d fails: error %v, rows affected %d, want %d, %d statements sent",
+				failAt, tx.Error, tx.RowsAffected, want, len(pool.sent))
+		}
+	}
+}
+
 type upsertStamped struct {
 	ID        uint
 	UpdatedAt time.Time
