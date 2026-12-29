@@ -21,6 +21,8 @@ type txServer struct {
 	sent []string
 	// exec answers a statement. Without it, each statement succeeds.
 	exec func(ctx context.Context, query string) error
+	// begin is the error of BEGIN.
+	begin error
 }
 
 func (s *txServer) record(query string) {
@@ -42,7 +44,7 @@ type txConn struct{ server *txServer }
 
 func (c txConn) Prepare(query string) (driver.Stmt, error) { return txStmt{c, query}, nil }
 func (c txConn) Close() error                              { return nil }
-func (c txConn) Begin() (driver.Tx, error)                 { c.server.record("BEGIN"); return c, nil }
+func (c txConn) Begin() (driver.Tx, error)                 { c.server.record("BEGIN"); return c, c.server.begin }
 func (c txConn) Commit() error                             { c.server.record("COMMIT"); return nil }
 func (c txConn) Rollback() error                           { c.server.record("ROLLBACK"); return nil }
 func (c txConn) ExecContext(ctx context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
@@ -228,5 +230,127 @@ func TestRollbackToAfterAnErrorIsSent(t *testing.T) {
 	}
 	if got, want := server.log(), "BEGIN; SAVEPOINT a; ROLLBACK TO SAVEPOINT a"; got != want {
 		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
+// When Begin fails, GORM keeps its error in the handle, and a nil transaction.
+// RollbackTo returns the error, as SavePoint does, and sends nothing.
+func TestRollbackToAfterFailedBegin(t *testing.T) {
+	refused := errors.New("connection refused")
+	handles := map[string]func(tx *gorm.DB) *gorm.DB{
+		"same":         func(tx *gorm.DB) *gorm.DB { return tx },
+		"Session":      func(tx *gorm.DB) *gorm.DB { return tx.Session(&gorm.Session{}) },
+		"NewDB":        func(tx *gorm.DB) *gorm.DB { return tx.Session(&gorm.Session{NewDB: true}) },
+		"WithContext":  func(tx *gorm.DB) *gorm.DB { return tx.WithContext(context.Background()) },
+		"Debug":        func(tx *gorm.DB) *gorm.DB { return tx.Debug() },
+		"Table":        func(tx *gorm.DB) *gorm.DB { return tx.Table("t") },
+		"PrepareStmt":  func(tx *gorm.DB) *gorm.DB { return tx.Session(&gorm.Session{PrepareStmt: true}) },
+		"after errors": func(tx *gorm.DB) *gorm.DB { return tx.Exec("UPDATE t SET a = 1").SavePoint("sp1") },
+	}
+	begins := map[string]func(t *testing.T, config gorm.Config) (*gorm.DB, func() string){
+		"database": func(t *testing.T, config gorm.Config) (*gorm.DB, func() string) {
+			server := &txServer{begin: refused}
+			return server.open(t, config).Begin(), server.log
+		},
+		"one connection": func(t *testing.T, config gorm.Config) (*gorm.DB, func() string) {
+			server := &txServer{begin: refused}
+			var tx *gorm.DB
+			if err := server.open(t, config).Connection(func(db *gorm.DB) error { tx = db.Begin(); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			return tx, server.log
+		},
+		"own pool": func(t *testing.T, config gorm.Config) (*gorm.DB, func() string) {
+			pool := &refusingPool{refused: refused}
+			config.Logger, config.DisableAutomaticPing = logger.Discard, true
+			db, err := gorm.Open(&Dialector{conn: pool}, &config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return db.Begin(), func() string { return "BEGIN" + strings.Join(pool.sent, "; ") }
+		},
+	}
+	for beginName, begin := range begins {
+		for _, prepare := range []bool{false, true} {
+			for handleName, handle := range handles {
+				tx, sent := begin(t, gorm.Config{PrepareStmt: prepare})
+				if tx.Error == nil {
+					t.Fatal("Begin returned no error")
+				}
+				if err := handle(tx).RollbackTo("sp1").Error; !errors.Is(err, refused) {
+					t.Errorf("%s, PrepareStmt %v, %s: error %v, want %v", beginName, prepare, handleName, err, refused)
+				}
+				if got := sent(); got != "BEGIN" {
+					t.Errorf("%s, PrepareStmt %v, %s: sent %s", beginName, prepare, handleName, got)
+				}
+			}
+			// An application can clear the error. There is still no transaction.
+			tx, _ := begin(t, gorm.Config{PrepareStmt: prepare})
+			if beginName == "database" {
+				tx = tx.Session(&gorm.Session{PrepareStmt: true})
+			}
+			tx.Error = nil
+			if err := tx.RollbackTo("sp1").Error; !errors.Is(err, gorm.ErrInvalidTransaction) {
+				t.Errorf("%s, PrepareStmt %v, cleared error: %v", beginName, prepare, err)
+			}
+		}
+	}
+}
+
+// refusingPool is a pool of the application that cannot begin a transaction.
+type refusingPool struct {
+	recordingPool
+	refused error
+}
+
+func (p *refusingPool) BeginTx(context.Context, *sql.TxOptions) (gorm.ConnPool, error) {
+	return nil, p.refused
+}
+
+// After a commit, the work is stored. The error must not say that it is rolled back.
+func TestRollbackToAfterTheEndOfTheTransaction(t *testing.T) {
+	for name, end := range map[string]func(tx *gorm.DB) *gorm.DB{"COMMIT": (*gorm.DB).Commit, "ROLLBACK": (*gorm.DB).Rollback} {
+		for _, prepare := range []bool{false, true} {
+			server := &txServer{}
+			tx := server.open(t, gorm.Config{PrepareStmt: prepare}).Begin()
+			tx.SavePoint("a")
+			if err := end(tx).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.RollbackTo("a").Error; err != sql.ErrTxDone {
+				t.Errorf("%s, PrepareStmt %v: error %v, want %v", name, prepare, err, sql.ErrTxDone)
+			}
+			if got, want := server.log(), "BEGIN; SAVEPOINT a; "+name; got != want {
+				t.Errorf("PrepareStmt %v: sent %s, want %s", prepare, got, want)
+			}
+		}
+	}
+}
+
+// A nested transaction on the same handle leaves the error of its rollback in
+// the handle. So a later statement returns that error, and not sql.ErrTxDone,
+// but the commit has both.
+func TestFailedSavepointRollbackOnTheSameHandle(t *testing.T) {
+	refused := errors.New("refused by the server")
+	server := &txServer{exec: func(_ context.Context, query string) error {
+		if strings.HasPrefix(query, "ROLLBACK TO") {
+			return refused
+		}
+		return nil
+	}}
+	var after error
+	outer := server.open(t, gorm.Config{}).Transaction(func(tx *gorm.DB) error {
+		_ = tx.Transaction(func(*gorm.DB) error { return errors.New("left out") })
+		after = tx.Exec("UPDATE t SET c = 1").Error
+		return nil
+	})
+	if !errors.Is(after, refused) || !strings.Contains(after.Error(), "whole transaction") {
+		t.Errorf("next statement: %v", after)
+	}
+	if !errors.Is(outer, sql.ErrTxDone) || !strings.Contains(outer.Error(), "whole transaction") {
+		t.Errorf("outer error: %v", outer)
+	}
+	if got, want := server.log(), "BEGIN; SAVEPOINT sp; ROLLBACK TO SAVEPOINT sp; ROLLBACK"; got != want {
+		t.Errorf("sent %s, want %s", got, want)
 	}
 }

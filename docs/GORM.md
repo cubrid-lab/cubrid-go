@@ -411,7 +411,11 @@ err := tx.WithContext(ctx).Transaction(func(nested *gorm.DB) error {
 - If the context ends between two statements, only the nested work is undone, and the outer transaction can go on.
 - If it ends **while a statement runs**, the driver gives up the connection, because it cannot know whether the server ran the statement. Then the whole transaction is lost, also its outer part.
 
-**When the rollback to a savepoint fails**, for example because the connection is lost or no savepoint has this name, the dialector rolls back the whole transaction. Otherwise the outer transaction would commit work that was meant to be undone. GORM does not return the error of the rollback in a nested `db.Transaction`. Each later statement and the commit of the outer transaction return `sql.ErrTxDone` (`sql: transaction has already been committed or rolled back`). `tx.RollbackTo` returns an error that contains `the whole transaction is rolled back`.
+**When the rollback to a savepoint fails**, for example because the connection is lost or no savepoint has this name, the dialector rolls back the whole transaction. Otherwise the outer transaction would commit work that was meant to be undone. GORM does not return the error of the rollback in a nested `db.Transaction`. What you see then:
+
+- The commit of the outer transaction returns an error, and `errors.Is` finds `sql.ErrTxDone` in it (`sql: transaction has already been committed or rolled back`).
+- Later statements on the outer transaction return an error too. After `tx.Transaction(...)`, it is the error of the rollback, because GORM keeps that in `tx`. After `tx.WithContext(ctx).Transaction(...)`, it is `sql.ErrTxDone`.
+- `tx.RollbackTo` returns an error that contains `the whole transaction is rolled back`. After a commit or a rollback, it returns `sql.ErrTxDone`, and after a failed `db.Begin` the error of `Begin`.
 
 In cubrid-go v0.3.0 and earlier, a nested `db.Transaction`, `SavePoint` and `RollbackTo` return `unsupported driver`. `DisableNestedTransaction: true` in `gorm.Config` turns the savepoints off: the inner work then belongs to the outer transaction.
 

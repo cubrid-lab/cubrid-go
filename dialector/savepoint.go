@@ -2,7 +2,10 @@ package dialector
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"time"
 
@@ -36,16 +39,40 @@ func (d *Dialector) RollbackTo(tx *gorm.DB, name string) error {
 	if err := checkSavepointName(name); err != nil {
 		return err
 	}
+	_, inTransaction := tx.Statement.ConnPool.(gorm.TxCommitter)
+	if noPool := isNilPool(tx.Statement.ConnPool); noPool || !inTransaction {
+		// Without a transaction, the error in tx can be the one of Begin.
+		if tx.Error != nil {
+			return tx.Error
+		}
+		if noPool {
+			return gorm.ErrInvalidTransaction
+		}
+	}
 	ctx, cancel := outlive(tx.Statement.Context, savepointRollbackLimit)
 	defer cancel()
 	session := tx.WithContext(ctx)
 	session.Error = nil // GORM sends nothing for a handle that has an error
 	err := execSavepoint(session, "ROLLBACK TO SAVEPOINT ", name)
-	if _, inTransaction := tx.Statement.ConnPool.(gorm.TxCommitter); err == nil || !inTransaction {
-		return err
+	if err == nil || !inTransaction || errors.Is(err, sql.ErrTxDone) {
+		return err // after sql.ErrTxDone, there is nothing left to roll back
 	}
 	_ = tx.WithContext(ctx).Rollback() // if this fails too, database/sql still refuses a Commit
 	return fmt.Errorf("cubrid: cannot roll back to savepoint %s, so the whole transaction is rolled back: %w", name, err)
+}
+
+// isNilPool reports whether pool is what a failed Begin leaves in a handle: nil
+// or a nil *sql.Tx, with PrepareStmt inside one or more PreparedStmtTX.
+func isNilPool(pool gorm.ConnPool) bool {
+	for {
+		prepared, ok := pool.(*gorm.PreparedStmtTX)
+		if !ok || prepared == nil {
+			break
+		}
+		pool = prepared.Tx
+	}
+	value := reflect.ValueOf(pool)
+	return !value.IsValid() || value.Kind() == reflect.Ptr && value.IsNil()
 }
 
 // outlive returns a context with the values of parent that ends limit after
