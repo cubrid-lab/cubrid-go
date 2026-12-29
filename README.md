@@ -256,7 +256,7 @@ Measure under production-like load and adjust from there. If requests begin queu
 | Pure TCP (no shared library) | ✅ | No CGO; the driver module requires only the standard library |
 | `database/sql` driver | ✅ | Full interface |
 | Parameterized queries (`?`) | ✅ | Values are bound, never interpolated ([details](docs/API_REFERENCE.md#parameter-binding)) |
-| Transactions (`Begin/Commit/Rollback`) | ✅ | |
+| Transactions (`Begin/Commit/Rollback`) | ✅ | GORM: a nested transaction uses a [savepoint](docs/GORM.md#nested-transactions-and-savepoints) |
 | GORM dialector | ✅ | Models, migrations, CRUD; separate module `github.com/cubrid-lab/cubrid-go/dialector` |
 | GORM AutoMigrate | ✅ | Create tables, add columns |
 | Server-side cursor / lazy fetch | ✅ | Batches of 100 rows |
@@ -265,6 +265,7 @@ Measure under production-like load and adjust from there. If requests begin queu
 | Connection pool | ✅ | Go standard `database/sql` |
 | Connection health check (Ping) | ✅ | Via `GET_DB_VERSION` (`driver.Pinger`) |
 | LOB (BLOB/CLOB) | ❌ | Content is not read yet: reading a value returns an error ([#115](https://github.com/cubrid-lab/cubrid-go/issues/115)) |
+| GORM `TranslateError` | ✅ | `ErrDuplicatedKey` and `ErrForeignKeyViolated` ([rules](docs/GORM.md#constraint-errors)) |
 | Timezone-aware types | ✅ | `TIMESTAMPTZ`, `TIMESTAMPLTZ`, `DATETIMETZ`, `DATETIMELTZ` read as `time.Time` |
 | ON CONFLICT / UPSERT | ✅ | GORM: sent as `ON DUPLICATE KEY UPDATE` ([rules](docs/GORM.md#upserts)). SQL: write `ON DUPLICATE KEY UPDATE` |
 

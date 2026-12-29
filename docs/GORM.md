@@ -22,6 +22,8 @@ Complete guide for using CUBRID with [GORM](https://gorm.io), Go's most popular 
   - [Update](#update)
   - [Delete](#delete)
 - [Transactions](#transactions)
+  - [Nested Transactions and Savepoints](#nested-transactions-and-savepoints)
+- [Constraint Errors](#constraint-errors)
 - [Querying](#querying)
   - [Where Conditions](#where-conditions)
   - [Order, Limit, Offset](#order-limit-offset)
@@ -364,6 +366,60 @@ tx.Commit()
 ```
 
 Passing `*sql.TxOptions` to a top-level `db.Transaction` or to `db.Begin` honors `Isolation: sql.LevelReadCommitted` and `sql.LevelRepeatableRead` for that transaction; `ReadOnly: true` or any other non-default `Isolation` (including `sql.LevelSerializable`) returns an error (a nested `db.Transaction` uses a savepoint and ignores the options). See [`sql.TxOptions`](API_REFERENCE.md) in the API reference. Without options, transactions run at the session's isolation level.
+
+### Nested Transactions and Savepoints
+
+A `db.Transaction` inside another one uses a savepoint. If the inner function returns an error, only its own work is undone, and the outer transaction can go on:
+
+```go
+db.Transaction(func(tx *gorm.DB) error {
+    if err := tx.Create(&order).Error; err != nil {
+        return err
+    }
+    // SAVEPOINT sp...; on an error ROLLBACK TO SAVEPOINT sp...
+    if err := tx.Transaction(func(nested *gorm.DB) error {
+        return nested.Create(&coupon).Error
+    }); err != nil {
+        log.Print("order saved without the coupon: ", err)
+    }
+    return nil
+})
+```
+
+You can also set savepoints yourself, inside a transaction:
+
+```go
+tx.SavePoint("before_import")
+// ...
+tx.RollbackTo("before_import")
+```
+
+The name can have letters `A` to `Z`, digits and underscores, and does not start with a digit. Any other name returns an error and is not sent.
+
+In cubrid-go v0.3.0 and earlier, a nested `db.Transaction`, `SavePoint` and `RollbackTo` return `unsupported driver`. `DisableNestedTransaction: true` in `gorm.Config` turns the savepoints off: the inner work then belongs to the outer transaction.
+
+---
+
+## Constraint Errors
+
+Set `TranslateError: true` to get GORM's own errors for a violated key:
+
+```go
+db, err := gorm.Open(cubrid.Open(dsn), &gorm.Config{TranslateError: true})
+
+err = db.Create(&User{Email: "alice@example.com"}).Error
+if errors.Is(err, gorm.ErrDuplicatedKey) {
+    // this email is already there
+}
+```
+
+| Violation | Error |
+|:----------|:------|
+| Primary key or unique key | `gorm.ErrDuplicatedKey` |
+| Foreign key: the parent row is missing, or a child row still uses the row | `gorm.ErrForeignKeyViolated` |
+| Anything else, also `NOT NULL` | the driver's error, unchanged |
+
+The code of the server decides, not its message. The driver's error stays inside the translated one, so `errors.As` with `*cubrid.IntegrityError` or `*cubrid.CubridError` (from `github.com/cubrid-lab/cubrid-go`) still finds it. Without `TranslateError`, you get the driver's error as it is.
 
 ---
 
