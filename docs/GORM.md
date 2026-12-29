@@ -499,6 +499,12 @@ The CUBRID GORM migrator provides schema introspection methods. They read CUBRID
 
 **Owners.** Since CUBRID 11.2, two users can have tables of the same name. A name without an owner then means a table of the user that is connected. For a table of another user, write the owner in front: `HasTable("app.items")`, `db.Table("app.items")`, or a model whose `TableName` returns `app.items`. Before 11.2, a name belongs to one table, so the lookups ignore the owner.
 
+**What changed after v0.3.0.** Check these before you upgrade a program that runs `AutoMigrate`:
+
+- On 11.2 and later, `HasTable("t")` no longer finds a table `t` of another user, and `AutoMigrate` then creates one for the connected user. Write `owner.t` if you mean the other table.
+- Synonyms are not looked up. If a model uses a synonym as its table name, `AutoMigrate` now tries to create a table with that name, and the server refuses it. Return `owner.table` from `TableName` instead.
+- A name with a dot is quoted as an owner and a table: `"app"."items"`. It used to be sent as one name, `"app.items"`, also on 10.2 and 11.0. A table whose own name has a dot can no longer be reached this way.
+
 **Failed lookups.** These methods return only `true` or `false`. If the query fails, for example because the connection is lost, they return `false` and log an error that starts with `cubrid: HasTable failed` (or the name of the other method). `AutoMigrate` then tries to create an object that may be there already. The server refuses that, and `AutoMigrate` returns the error.
 
 ### HasTable
