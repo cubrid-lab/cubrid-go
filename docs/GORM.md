@@ -15,7 +15,9 @@ Complete guide for using CUBRID with [GORM](https://gorm.io), Go's most popular 
   - [Custom Table Name](#custom-table-name)
   - [Column Tags](#column-tags)
   - [CUBRID Type Mapping](#cubrid-type-mapping)
+  - [The type tag](#the-type-tag)
 - [AutoMigrate](#automigrate)
+  - [Columns created without their type tag](#columns-created-without-their-type-tag)
 - [CRUD Operations](#crud-operations)
   - [Create](#create)
   - [Read](#read)
@@ -163,7 +165,7 @@ type User struct {
     Age       int       `gorm:"type:SMALLINT"`
     Balance   float64   `gorm:"type:DOUBLE;default:0"`
     IsActive  bool      `gorm:"default:true"`     // Stored as SMALLINT (0/1)
-    Bio       string    `gorm:"type:STRING"`       // CUBRID STRING type
+    Bio       string    `gorm:"size:1073741823"`  // CUBRID STRING type
     Avatar    []byte    `gorm:"type:BIT VARYING"` // BLOB cannot be read back yet, see below
     CreatedAt time.Time `gorm:"autoCreateTime"`
     UpdatedAt time.Time `gorm:"autoUpdateTime"`
@@ -191,7 +193,7 @@ func (User) TableName() string {
 | `size:100` | Sets column size | `VARCHAR(100)` |
 | `not null` | Disallow NULL | `NOT NULL` |
 | `default:0` | Set default value | `DEFAULT 0` |
-| `type:DOUBLE` | Force specific SQL type | `DOUBLE` |
+| `type:DOUBLE` | Use this SQL type, see [The type tag](#the-type-tag) | `DOUBLE` |
 | `uniqueIndex` | Create unique index | `CREATE UNIQUE INDEX` |
 | `index` | Create index | `CREATE INDEX` |
 | `column:col_name` | Custom column name | Uses `col_name` in DDL |
@@ -222,17 +224,50 @@ The dialector maps GORM schema types to CUBRID SQL types:
 
 > **`[]byte` fields.** The dialector creates `BLOB` columns for them, and the driver cannot read BLOB content yet: `Find` or `First` on such a model returns an error for a non-NULL value ([#115](https://github.com/cubrid-lab/cubrid-go/issues/115)). Until then, declare the field `gorm:"type:BIT VARYING"` if you need to read it back.
 
-**Custom types**: Use the `type:` tag to force any CUBRID-specific type:
+### The type tag
+
+The dialector sends the type in a `type:` tag as you write it:
 
 ```go
 type Event struct {
-    ID        int     `gorm:"primaryKey;autoIncrement"`
-    Price     float64 `gorm:"type:MONETARY"`
-    EventDate string  `gorm:"type:DATE"`
-    EventTime string  `gorm:"type:TIME"`
-    Tags      string  `gorm:"type:SET(VARCHAR(50))"`
+    ID        int64     `gorm:"type:INTEGER;primaryKey;autoIncrement"` // INTEGER AUTO_INCREMENT
+    Price     float64   `gorm:"type:numeric(10,2);default:0"`          // numeric(10,2) DEFAULT 0
+    EventDate time.Time `gorm:"type:DATE"`
+    Report    string    `gorm:"type:varchar(100000)"`
 }
 ```
+
+- Write the length, precision and scale inside the type. The tags `size`, `precision` and `scale` do not change a tagged type, so `type:numeric;precision:10;scale:2` sends `numeric`, which has no decimal places on CUBRID.
+- GORM reads the words `bool`, `int`, `uint`, `float`, `string`, `time` and `bytes`, in upper or lower case, as **its own** type names. They are mapped with the table above: `type:STRING` gives `VARCHAR(256)`, `type:TIME` gives `DATETIME`, and `type:INT` on an `int64` field gives `BIGINT`. For CUBRID's `STRING`, use `size:1073741823`. For `INT`, write `type:INTEGER`. For `TIME`, use a Go type with GORM's `GormDBDataType` method.
+- **Only the type belongs in the tag.** For the rest, use GORM's own tags, such as `not null`, `unique` and `default`. A foreign key takes the type from the tag of its key, and leaves out everything from the first word such as `NOT NULL`, `UNIQUE`, `DEFAULT` or `COMMENT` on.
+- A Go type that names its type only in GORM's `GormDataType` method, without a tag, becomes `VARCHAR(256)`. Add a tag to choose the type.
+- The driver cannot read every CUBRID type yet. See [the type list](../README.md#cubrid--go-results).
+- **A foreign key gets the type of the key that it refers to**, because CUBRID refuses two different types there. So you write the tag only at the key. A type tag at the foreign key itself has no effect. This also holds for the columns of a `many2many` table and for a polymorphic ID:
+
+  ```go
+  type Customer struct {
+      ID     string `gorm:"type:char(36);primaryKey"`
+      Orders []Order
+  }
+
+  type Order struct {
+      ID         int
+      CustomerID string // char(36)
+  }
+  ```
+
+  GORM must know the relation for this. Here only `Customer` names it, so pass both models to the same `AutoMigrate` call.
+
+cubrid-go v0.3.0 and earlier ignore the tag: the column became `VARCHAR(256)`, or the text of the `default` tag was sent as its type. See [Columns created without their type tag](#columns-created-without-their-type-tag).
+
+**Check your tags when you upgrade.** A tag that had no effect before now decides the type of a new table or column:
+
+| Tag | What happens now |
+|:----|:-----------------|
+| A type that CUBRID does not have, such as `text` or `bigint unsigned` | `CREATE TABLE` or `ADD COLUMN` fails with a syntax error. Use a CUBRID type, or remove the tag |
+| `DATE` on a `string` field | The field reads as `2026-01-02T00:00:00Z`, not as the text that you stored. Use `time.Time`, or `varchar(256)` to keep the text |
+| `JSON` | The column accepts only valid JSON, where the text column accepted any text |
+| `BLOB`, `CLOB`, `SET`, `MULTISET`, `SEQUENCE` | Reading a value returns an error |
 
 ---
 
@@ -252,13 +287,44 @@ db.AutoMigrate(&User{}, &Product{}, &Order{})
 - Creates tables if they don't exist
 - Adds missing columns
 - Creates indexes defined in struct tags
+- Adds foreign keys that are missing. A second run with the same model does not send them again
 
 **What AutoMigrate does NOT do:**
 - Delete columns
 - Change column types
 - Drop tables
 
-> **Note**: CUBRID DDL statements auto-commit. AutoMigrate cannot be rolled back.
+> **Note**: Outside a transaction, each statement of `AutoMigrate` commits by itself, so a run that fails midway leaves its earlier changes in place. Inside a transaction, a rollback undoes them: see [Schema Changes in a Transaction](#schema-changes-in-a-transaction).
+
+### Columns created without their type tag
+
+cubrid-go v0.3.0 and earlier ignored the `type:` tag, so a table from such a release can have a `VARCHAR(256)` column where the model says `varchar(100000)` or `numeric(10,2)`. After you upgrade:
+
+- New tables and new columns get the tagged type.
+- `AutoMigrate` leaves an existing column alone when its field has a `type:` tag, or is a foreign key to a field that has one. It sends no `ALTER TABLE` for it, so the stored data does not change. If the column is not what the model says, it logs a warning on each run:
+
+  ```
+  cubrid: column "events"."report" is VARCHAR(256), but the model says varchar(100000); AutoMigrate does not change it
+  ```
+
+- The program works with the old column as before.
+
+**The same holds when you change a tag later.** After a change from `varchar(100)` to `varchar(1000)`, the column still holds 100 characters. The warning compares the type, the length, the precision and scale of a `NUMERIC`, and `NOT NULL`. It cannot compare every type, for example not the elements of a `SET`.
+
+To correct the column, change it yourself. The statement can fail or change stored values when a value does not fit the new type, for example the text `n/a` in a column that becomes `NUMERIC`. So back up the table and try the statement on a copy first:
+
+```sql
+ALTER TABLE events MODIFY COLUMN report VARCHAR(100000);
+```
+
+If the column has `NOT NULL` or `DEFAULT`, write them again in the statement. To keep the old column instead, write `type:varchar(256)` in the tag.
+
+**Keys need more care.** If the old column is a primary key, a new table that refers to it fails: its foreign key gets the tagged type, such as `char(36)`, but the key is still `VARCHAR(256)`, and CUBRID refuses different types (error -921). `MODIFY COLUMN` may not help, because CUBRID can refuse to change a column that a foreign key uses (error -1045). Write the type that the column **has** in the tag of the key. The new foreign keys then get it too:
+
+| Tag of the key, table from v0.3.0 or earlier | The key column is | Write |
+|:-----|:-----|:-----|
+| `type:char(36);primaryKey` | `VARCHAR(256)` | `type:varchar(256);primaryKey` |
+| `type:INTEGER;primaryKey;autoIncrement` on an `int64` field | `BIGINT` | `type:BIGINT;primaryKey;autoIncrement` |
 
 ---
 
@@ -280,6 +346,8 @@ users := []User{
 }
 db.Create(&users)
 ```
+
+A slice can mix records with and without an ID. The ones without get a generated ID. CUBRID does not move its counter when you give an ID yourself, so a later generated ID can meet it and fail with a duplicate key.
 
 ### Read
 
@@ -571,7 +639,17 @@ The dialector renders the `LIMIT`, `FOR`, `ON CONFLICT` and `INSERT` clauses its
 
 ## Schema Inspection
 
-The CUBRID GORM migrator provides schema introspection methods:
+The CUBRID GORM migrator provides schema introspection methods. They read CUBRID's catalog views, and compare names without regard to upper and lower case, as CUBRID does.
+
+**Owners.** Since CUBRID 11.2, two users can have tables of the same name. A name without an owner then means a table of the user that is connected. For a table of another user, write the owner in front: `HasTable("app.items")`, `db.Table("app.items")`, or a model whose `TableName` returns `app.items`. Before 11.2, a name belongs to one table, so the lookups ignore the owner.
+
+**What changed after v0.3.0.** Check these before you upgrade a program that runs `AutoMigrate`:
+
+- On 11.2 and later, `HasTable("t")` no longer finds a table `t` of another user, and `AutoMigrate` then creates one for the connected user. Write `owner.t` if you mean the other table.
+- Synonyms are not looked up. If a model uses a synonym as its table name, `AutoMigrate` now tries to create a table with that name, and the server refuses it. Return `owner.table` from `TableName` instead.
+- A name with a dot is quoted as an owner and a table: `"app"."items"`. It used to be sent as one name, `"app.items"`, also on 10.2 and 11.0. A table whose own name has a dot can no longer be reached this way.
+
+**Failed lookups.** These methods return only `true` or `false`. If the query fails, for example because the connection is lost, they return `false` and log an error that starts with `cubrid: HasTable failed` (or the name of the other method). `AutoMigrate` then tries to create an object that may be there already. The server refuses that, and `AutoMigrate` returns the error.
 
 ### HasTable
 
@@ -588,7 +666,7 @@ if migrator.HasTable("products") {
 }
 ```
 
-> **Implementation**: Queries `db_class` where `class_name = ? AND is_system_class = 'NO'`
+> **Implementation**: Queries `db_class`. A view counts as a table here
 
 ### HasColumn
 
@@ -598,7 +676,9 @@ if migrator.HasColumn(&User{}, "email") {
 }
 ```
 
-> **Implementation**: Queries `db_attribute` where `class_name = ? AND attr_name = ?`
+The name of the field in the model, such as `"Email"`, works too.
+
+> **Implementation**: Queries `db_attribute`
 
 ### HasIndex
 
@@ -608,7 +688,19 @@ if migrator.HasIndex(&User{}, "idx_users_email") {
 }
 ```
 
-> **Implementation**: Queries `db_index` where `class_name = ? AND index_name = ?`
+> **Implementation**: Queries `db_index`
+
+### HasConstraint
+
+```go
+if migrator.HasConstraint(&Order{}, "fk_orders_user") {
+    fmt.Println("foreign key exists")
+}
+```
+
+It finds foreign keys and unique constraints. A `check:` constraint is never found: CUBRID accepts it, but does not store it.
+
+> **Implementation**: Queries `db_index`, where CUBRID keeps an index with the name of the constraint
 
 ### CurrentDatabase
 
@@ -726,16 +818,20 @@ db.Delete(&User{}, ids)
 
 An update with `Limit` still saves the associations of every model in the slice that you pass, also of rows that the limit leaves out. Add `Omit(clause.Associations)` when the slice can hold more models than the limit.
 
-### DDL Auto-Commits
+### Schema Changes in a Transaction
 
-All DDL operations (CREATE TABLE, ALTER TABLE, DROP TABLE) are automatically committed by CUBRID. They cannot be rolled back:
+CUBRID runs DDL inside the current transaction and does not commit it by itself. If the transaction rolls back, the schema changes are undone, together with the rows written before them:
 
 ```go
-// WARNING: This CREATE TABLE is permanent even if the transaction rolls back
-tx := db.Begin()
-tx.AutoMigrate(&NewTable{}) // Committed immediately by CUBRID
-tx.Rollback()               // Does NOT undo the CREATE TABLE
+err := db.Transaction(func(tx *gorm.DB) error {
+    if err := tx.AutoMigrate(&NewTable{}); err != nil {
+        return err
+    }
+    return tx.Create(&NewTable{Name: "first"}).Error // an error also removes the new table
+})
 ```
+
+This was tested on CUBRID 11.4 for a new table, an added column, `DROP INDEX` and `DROP TABLE`. Try other schema changes on a copy of your data first.
 
 ### Identifier Quoting
 
@@ -748,13 +844,13 @@ db.Select("name", "email").Find(&users)
 
 ### AUTO_INCREMENT Handling
 
-The dialector handles AUTO_INCREMENT specially in DDL:
+The dialector handles AUTO_INCREMENT specially:
 
 1. `DataTypeOf()` appends `AUTO_INCREMENT` directly to the type: `INTEGER AUTO_INCREMENT`
-2. `DefaultValueOf()` returns empty expression for auto-increment fields (prevents `DEFAULT` clause)
+2. `DefaultValueOf()` returns `NULL` for auto-increment fields, because CUBRID then generates the key. It is used only for a slice in which some records have an ID
 3. `FullDataTypeOf()` strips any trailing ` DEFAULT ` that GORM's base migrator may add
 
-This ensures clean DDL like:
+So the DDL looks like this:
 ```sql
 CREATE TABLE users (
     "id" INTEGER AUTO_INCREMENT,

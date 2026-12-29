@@ -30,6 +30,8 @@ import (
 type Dialector struct {
 	DSN  string
 	conn gorm.ConnPool
+
+	owners int32 // see namesArePerOwner
 }
 
 // Open creates a new CUBRID dialector from a DSN string.
@@ -99,11 +101,12 @@ func (d *Dialector) ClauseBuilders() map[string]clause.ClauseBuilder {
 	}
 }
 
-// DefaultValueOf returns the CUBRID expression for a field's default value.
+// DefaultValueOf returns the value that asks the server for the default of a
+// field. GORM needs it for a slice in which only some rows have a value for the
+// field. For NULL, an AUTO_INCREMENT column gets a generated key.
 func (d *Dialector) DefaultValueOf(field *schema.Field) clause.Expression {
 	if field.AutoIncrement {
-		// AUTO_INCREMENT is already appended in DataTypeOf; no DEFAULT needed.
-		return clause.Expr{SQL: ""}
+		return clause.Expr{SQL: "NULL"}
 	}
 	return clause.Expr{SQL: "DEFAULT"}
 }
@@ -113,22 +116,16 @@ func (d *Dialector) BindVarTo(writer clause.Writer, stmt *gorm.Statement, v inte
 	_ = writer.WriteByte('?')
 }
 
-// QuoteTo writes a CUBRID-quoted identifier using double-quotes.
+// QuoteTo writes a CUBRID-quoted identifier using double-quotes. A dot stands
+// between an owner and a table, or between a table and a column, so the parts
+// are quoted one by one.
 func (d *Dialector) QuoteTo(writer clause.Writer, str string) {
-	_ = writer.WriteByte('"')
-	if strings.Contains(str, `"`) {
-		// Escape embedded double-quotes.
-		parts := strings.Split(str, `"`)
-		for i, p := range parts {
-			if i > 0 {
-				_, _ = writer.WriteString(`""`)
-			}
-			_, _ = writer.WriteString(p)
+	for i, part := range strings.Split(str, ".") {
+		if i > 0 {
+			_ = writer.WriteByte('.')
 		}
-	} else {
-		_, _ = writer.WriteString(str)
+		_, _ = writer.WriteString(`"` + strings.ReplaceAll(part, `"`, `""`) + `"`)
 	}
-	_ = writer.WriteByte('"')
 }
 
 // Explain returns the SQL with arguments interpolated (for logging/debugging).
@@ -138,6 +135,10 @@ func (d *Dialector) Explain(sql string, vars ...interface{}) string {
 
 // DataTypeOf maps a GORM schema field to a CUBRID SQL data type.
 func (d *Dialector) DataTypeOf(field *schema.Field) string {
+	if tagged := taggedType(field); tagged != "" {
+		return tagged
+	}
+
 	// AUTO_INCREMENT fields must use INTEGER or BIGINT.
 	// We append AUTO_INCREMENT directly so FullDataTypeOf includes it in the DDL.
 	if field.AutoIncrement {
@@ -192,16 +193,11 @@ func (d *Dialector) DataTypeOf(field *schema.Field) string {
 	case schema.Bytes:
 		return "BLOB"
 	default:
-		return d.dataTypeFromTag(field)
+		// A Go type that names its own type in GormDataType. It becomes text,
+		// as in earlier releases, because the name need not be a CUBRID type,
+		// such as uuid.
+		return "VARCHAR(256)"
 	}
-}
-
-// dataTypeFromTag reads the `type` struct tag or falls back to VARCHAR(256).
-func (d *Dialector) dataTypeFromTag(field *schema.Field) string {
-	if field.HasDefaultValue && field.DefaultValue != "" {
-		return field.DefaultValue
-	}
-	return "VARCHAR(256)"
 }
 
 // Migrator returns a CUBRID-specific migrator.
@@ -225,12 +221,6 @@ func (m *Migrator) AutoMigrate(dst ...interface{}) error {
 	return m.Migrator.AutoMigrate(dst...)
 }
 
-// CurrentDatabase returns the name of the current database.
-func (m *Migrator) CurrentDatabase() (name string) {
-	_ = m.DB.Raw("SELECT DATABASE()").Row().Scan(&name)
-	return
-}
-
 // CreateTable creates a table for each provided model.
 func (m *Migrator) CreateTable(dst ...interface{}) error {
 	for _, d := range dst {
@@ -239,69 +229,6 @@ func (m *Migrator) CreateTable(dst ...interface{}) error {
 		}
 	}
 	return nil
-}
-
-// HasTable returns true if the named table exists.
-func (m *Migrator) HasTable(dst interface{}) bool {
-	var count int64
-	var tableName string
-	if name, ok := dst.(string); ok {
-		tableName = name
-	} else {
-		stmt := &gorm.Statement{DB: m.DB}
-		if err := stmt.Parse(dst); err == nil {
-			tableName = stmt.Table
-		} else {
-			tableName = fmt.Sprintf("%v", dst)
-		}
-	}
-	m.DB.Raw(
-		"SELECT COUNT(*) FROM db_class WHERE class_name = ? AND is_system_class = 'NO'",
-		tableName,
-	).Scan(&count)
-	return count > 0
-}
-
-// HasColumn returns true if the named column exists on the table.
-func (m *Migrator) HasColumn(dst interface{}, columnName string) bool {
-	var count int64
-	var tableName string
-	if name, ok := dst.(string); ok {
-		tableName = name
-	} else {
-		stmt := &gorm.Statement{DB: m.DB}
-		if err := stmt.Parse(dst); err == nil {
-			tableName = stmt.Table
-		} else {
-			tableName = fmt.Sprintf("%v", dst)
-		}
-	}
-	m.DB.Raw(
-		`SELECT COUNT(*) FROM db_attribute WHERE class_name = ? AND attr_name = ?`,
-		tableName, columnName,
-	).Scan(&count)
-	return count > 0
-}
-
-// HasIndex returns true if the named index exists on the table.
-func (m *Migrator) HasIndex(dst interface{}, indexName string) bool {
-	var count int64
-	var tableName string
-	if name, ok := dst.(string); ok {
-		tableName = name
-	} else {
-		stmt := &gorm.Statement{DB: m.DB}
-		if err := stmt.Parse(dst); err == nil {
-			tableName = stmt.Table
-		} else {
-			tableName = fmt.Sprintf("%v", dst)
-		}
-	}
-	m.DB.Raw(
-		`SELECT COUNT(*) FROM db_index WHERE class_name = ? AND index_name = ?`,
-		tableName, indexName,
-	).Scan(&count)
-	return count > 0
 }
 
 // FullDataTypeOf returns the full column definition including constraints.

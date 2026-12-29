@@ -19,7 +19,7 @@ Common issues and solutions when using cubrid-go.
   - [Numeric precision loss](#numeric-precision-loss)
 - [Date/time values are returned as time.Time (UTC)](#datetime-values-are-returned-as-timetime-utc)
 - [Transaction Issues](#transaction-issues)
-  - [DDL statements auto-commit](#ddl-statements-auto-commit)
+  - [A migration failed midway](#a-migration-failed-midway)
   - [Connection left in non-autocommit mode](#connection-left-in-non-autocommit-mode)
 - [GORM Issues](#gorm-issues)
   - [unsupported ON CONFLICT](#unsupported-on-conflict)
@@ -28,6 +28,8 @@ Common issues and solutions when using cubrid-go.
   - [transaction has already been committed or rolled back, after a nested transaction](#transaction-has-already-been-committed-or-rolled-back-after-a-nested-transaction)
   - [BOOLEAN field stored as SMALLINT](#boolean-field-stored-as-smallint)
   - [AutoMigrate fails on existing table](#automigrate-fails-on-existing-table)
+  - [AutoMigrate warns that a column is not what the model says](#automigrate-warns-that-a-column-is-not-what-the-model-says)
+  - [AutoMigrate cannot create a foreign key (error -921)](#automigrate-cannot-create-a-foreign-key-error--921)
   - [AUTOINCREMENT vs AUTO_INCREMENT](#autoincrement-vs-auto_increment)
   - [Empty DEFAULT clause in DDL](#empty-default-clause-in-ddl)
 - [Type Issues](#type-issues)
@@ -326,18 +328,28 @@ db.QueryRow("SELECT event_date FROM events WHERE id = 1").Scan(&eventTime)
 
 ## Transaction Issues
 
-### DDL statements auto-commit
+### A migration failed midway
 
-CUBRID automatically commits any pending transaction when a DDL statement is executed:
+Outside a transaction, each DDL statement commits by itself, so the statements before the failed one stay in effect.
+
+**Solution**: Run the migration in a transaction. CUBRID does not commit DDL by itself there, so a rollback undoes the schema changes and the rows written before them:
 
 ```go
-tx, _ := db.Begin()
-tx.Exec("INSERT INTO t (val) VALUES (?)", 1)
-tx.Exec("CREATE TABLE t2 (id INT)")  // AUTO-COMMITS everything!
-tx.Rollback()                          // Too late — the INSERT is already committed
+tx, err := db.Begin()
+if err != nil {
+    return err
+}
+defer tx.Rollback() // does nothing after a commit
+if _, err := tx.Exec("CREATE TABLE t2 (id INT)"); err != nil {
+    return err
+}
+if _, err := tx.Exec("INSERT INTO t2 (id) VALUES (?)", 1); err != nil {
+    return err // t2 is gone
+}
+return tx.Commit()
 ```
 
-**Solution**: Never mix DDL and DML in the same transaction. Run DDL operations outside transactions.
+This was tested on CUBRID 11.4 for `CREATE TABLE`, an added column, `DROP INDEX` and `DROP TABLE`.
 
 ### Connection left in non-autocommit mode
 
@@ -423,6 +435,18 @@ If the table already exists with a different schema, AutoMigrate adds missing co
 // Manual migration
 db.Exec("ALTER TABLE users MODIFY COLUMN email VARCHAR(500)")
 ```
+
+### AutoMigrate warns that a column is not what the model says
+
+```
+cubrid: column "events"."report" is VARCHAR(256), but the model says varchar(100000); AutoMigrate does not change it
+```
+
+The `type:` tag was changed after the column was created, or the table comes from cubrid-go v0.3.0 or earlier, which ignored these tags. AutoMigrate does not change such a column. See [Columns created without their type tag](GORM.md#columns-created-without-their-type-tag).
+
+### AutoMigrate cannot create a foreign key (error -921)
+
+The foreign key and the key that it refers to have different types. Usually the key column was created by cubrid-go v0.3.0 or earlier without its `type:` tag. See [Columns created without their type tag](GORM.md#columns-created-without-their-type-tag).
 
 ### AUTOINCREMENT vs AUTO_INCREMENT
 
