@@ -268,7 +268,7 @@ func TestSmallestAndLargestValuesIntegration(t *testing.T) {
 	db := openIntegrationDB(t)
 	columns := []string{
 		"v_small SMALLINT", "v_int INT", "v_big BIGINT", "v_num NUMERIC(38,0)", "v_float FLOAT", "v_double DOUBLE",
-		"v_char CHAR(5)", "v_str VARCHAR(5)", "v_bit BIT(3)", "v_bits BIT VARYING(16)", "v_enum ENUM('2','1')",
+		"v_char CHAR(5)", "v_str VARCHAR(11)", "v_bit BIT(3)", "v_bits BIT VARYING(16)", "v_enum ENUM('2','1')",
 		"v_date DATE", "v_time TIME", "v_dt DATETIME", "v_ts TIMESTAMP", "v_dttz DATETIMETZ", "v_tstz TIMESTAMPTZ",
 	}
 	table := newOwnedTable(t, db, "limits", "k INT PRIMARY KEY, "+strings.Join(columns, ", "))
@@ -308,7 +308,9 @@ func TestSmallestAndLargestValuesIntegration(t *testing.T) {
 		{"v_char", "'abcde'", "abcde", "abcde"},
 		{"v_str", "''", "", ""},
 		{"v_str", "'ab'", "ab", "ab"},
-		{"v_str", "'한국어12'", "한국어12", "한국어12"}, // 5 characters, 11 bytes
+		{"v_str", "'abcdefghijk'", "abcdefghijk", "abcdefghijk"},
+		// 11 bytes: the length counts bytes in a database with a one-byte character set.
+		{"v_str", "'한국어12'", "한국어12", "한국어12"},
 
 		// The bits are left aligned in the bytes.
 		{"v_bit", "B'101'", []byte{0xa0}, notBound},
