@@ -99,11 +99,12 @@ func (d *Dialector) ClauseBuilders() map[string]clause.ClauseBuilder {
 	}
 }
 
-// DefaultValueOf returns the CUBRID expression for a field's default value.
+// DefaultValueOf returns the value that asks the server for the default of a
+// field. GORM needs it for a slice in which only some rows have a value for the
+// field. For NULL, an AUTO_INCREMENT column gets a generated key.
 func (d *Dialector) DefaultValueOf(field *schema.Field) clause.Expression {
 	if field.AutoIncrement {
-		// AUTO_INCREMENT is already appended in DataTypeOf; no DEFAULT needed.
-		return clause.Expr{SQL: ""}
+		return clause.Expr{SQL: "NULL"}
 	}
 	return clause.Expr{SQL: "DEFAULT"}
 }
