@@ -1,0 +1,190 @@
+package dialector
+
+import (
+	"fmt"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
+)
+
+// taggedType returns the SQL type that a `type` tag asks for: the tag of the
+// field or, for a foreign key, that of the key it refers to. It is "" if no tag
+// names a type.
+func taggedType(field *schema.Field) string {
+	sqlType := tagOrKeyType(field, nil)
+	if sqlType != "" && field.AutoIncrement && !strings.Contains(strings.ToUpper(sqlType), "AUTO_INCREMENT") {
+		sqlType += " AUTO_INCREMENT"
+	}
+	return sqlType
+}
+
+// tagOrKeyType looks up the keys that field refers to, because CUBRID refuses a
+// foreign key with another type than its key. GORM copies the type to the
+// foreign key, but not in every case: not when the tag has AUTO_INCREMENT, and
+// not always when the key is a foreign key itself. seen holds the fields that
+// were looked at on the way here.
+func tagOrKeyType(field *schema.Field, seen []*schema.Field) string {
+	for _, earlier := range seen {
+		if earlier == field {
+			return ownTagType(field)
+		}
+	}
+	keys := referredKeys(field)
+	for _, key := range keys {
+		if sqlType := tagOrKeyType(key, append(seen, field)); sqlType != "" {
+			return typeOnly(sqlType)
+		}
+	}
+	if len(keys) > 0 {
+		return ""
+	}
+	return ownTagType(field)
+}
+
+// typeOnly returns the type from a type tag without what follows it, such as NOT
+// NULL, UNIQUE, DEFAULT or COMMENT. These say something about the key, but not
+// about the foreign keys that refer to it.
+func typeOnly(tag string) string {
+	return strings.TrimSpace(afterType.ReplaceAllString(tag, "$1"))
+}
+
+// afterType splits a type tag at the first word that cannot be part of a type.
+// Words inside quotes, as in ENUM('NOT NULL'), do not count.
+var afterType = regexp.MustCompile(`(?is)^((?:'[^']*'|[^'])*?)\b(?:AUTO_INCREMENT|NOT|NULL|UNIQUE|PRIMARY|FOREIGN|REFERENCES|CONSTRAINT|CHECK|DEFAULT|SHARED|COMMENT|ON)\b.*$`)
+
+// referredKeys returns the keys that field refers to as a foreign key, in a
+// fixed order. GORM does not note a polymorphic relation at the foreign key;
+// there, ownTagType finds the type that GORM copied.
+func referredKeys(field *schema.Field) []*schema.Field {
+	if field.Schema == nil {
+		return nil
+	}
+	relationships := &field.Schema.Relationships
+	relationships.Mux.RLock()
+	defer relationships.Mux.RUnlock()
+	names := make([]string, 0, len(relationships.Relations))
+	for name := range relationships.Relations {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var keys []*schema.Field
+	for _, name := range names {
+		rel := relationships.Relations[name]
+		for _, ref := range rel.References {
+			// The relations of a join table that the application brings still
+			// name the fields of the one that GORM made.
+			foreign := ref.ForeignKey == field ||
+				rel.Schema == field.Schema && !ref.OwnPrimaryKey && ref.ForeignKey.DBName == field.DBName
+			if foreign && ref.PrimaryKey != nil && ref.PrimaryKey != field {
+				keys = append(keys, ref.PrimaryKey)
+			}
+		}
+	}
+	return keys
+}
+
+// ownTagType returns the type tag of the field, or the one that GORM copied to
+// it, or "". GORM reads the words bool, int, uint, float, string, time and
+// bytes, in any case, as its own type names, not as SQL types; DataTypeOf maps
+// those. The name that a Go type gives itself in GormDataType is no tag either.
+func ownTagType(field *schema.Field) string {
+	switch field.DataType {
+	case schema.Bool, schema.Int, schema.Uint, schema.Float, schema.String, schema.Time, schema.Bytes:
+		return ""
+	}
+	sqlType := string(field.DataType)
+	if sqlType == field.TagSettings["TYPE"] {
+		return sqlType
+	}
+	if field.DataType == field.GORMDataType {
+		return ""
+	}
+	return typeOnly(sqlType) // GORM copied the tag of a key
+}
+
+// MigrateColumn compares an existing column with its field, for AutoMigrate. A
+// column whose field has a type tag stays as it is: the SQL that GORM sends to
+// change a type is a syntax error on CUBRID, and changing a type can fail or
+// lose data, so that is left to the application. AutoMigrate logs a warning if
+// the column is not what the model says. Earlier releases ignored the tag and
+// created most of these columns as VARCHAR(256).
+func (m *Migrator) MigrateColumn(dst interface{}, field *schema.Field, column gorm.ColumnType) error {
+	if taggedType(field) == "" {
+		return m.Migrator.MigrateColumn(dst, field, column)
+	}
+	is, want := describeColumn(column), m.DataTypeOf(field)
+	differs := differsFrom(column, want)
+	if nullable, known := column.Nullable(); known && nullable && field.NotNull && !field.PrimaryKey {
+		is, want, differs = is+" without NOT NULL", want+" NOT NULL", true
+	}
+	if field.IgnoreMigration || !differs {
+		return nil
+	}
+	return m.RunWithValue(dst, func(stmt *gorm.Statement) error {
+		m.DB.Logger.Warn(m.DB.Statement.Context,
+			"cubrid: column %q.%q is %s, but the model says %s; AutoMigrate does not change it",
+			stmt.Table, field.DBName, is, want)
+		return nil
+	})
+}
+
+// describeColumn returns the type of a column as the server reports it.
+func describeColumn(column gorm.ColumnType) string {
+	text := column.DatabaseTypeName()
+	if precision, scale, ok := column.DecimalSize(); ok {
+		return fmt.Sprintf("%s(%d,%d)", text, precision, scale)
+	}
+	if length, ok := column.Length(); ok {
+		return fmt.Sprintf("%s(%d)", text, length)
+	}
+	return text
+}
+
+// differsFrom reports whether an existing column has another type, length or
+// decimal size than the type tag. It says no if it cannot tell, for example for
+// a type that it does not know. Only a VARCHAR(256) column is then reported,
+// because that is what earlier releases created for any tag.
+func differsFrom(column gorm.ColumnType, tag string) bool {
+	name := column.DatabaseTypeName()
+	length, hasLength := column.Length()
+	want := typeInTag.FindStringSubmatch(strings.Join(strings.Fields(strings.ToLower(tag)), " "))
+	if want == nil || serverTypeNames[want[1]] == "" || strings.Contains(want[4], "time zone") ||
+		want[2] == "" && serverTypeNames[want[1]] == "VARCHAR" {
+		return name == "VARCHAR" && length == 256
+	}
+	if name == "" {
+		return false
+	}
+	if name != serverTypeNames[want[1]] {
+		return true
+	}
+	if want[2] == "" {
+		return false
+	}
+	size, _ := strconv.ParseInt(want[2], 10, 64)
+	if precision, scale, ok := column.DecimalSize(); ok {
+		wantScale, _ := strconv.ParseInt(want[3], 10, 64) // NUMERIC(10) is NUMERIC(10,0)
+		return precision != size || scale != wantScale
+	}
+	return hasLength && length != size
+}
+
+// typeInTag splits a type, in lower case and with single spaces, into its name,
+// its length or precision, its scale, and the rest.
+var typeInTag = regexp.MustCompile(`^([a-z]+(?: varying| precision)?) ?(?:\( ?(\d+) ?(?:, ?(\d+) ?)?\))?(.*)$`)
+
+// serverTypeNames maps the names of types in SQL to those that the driver
+// reports. FLOAT is not here, because FLOAT(n) can be a DOUBLE.
+var serverTypeNames = map[string]string{
+	"char": "CHAR", "character": "CHAR",
+	"varchar": "VARCHAR", "char varying": "VARCHAR", "character varying": "VARCHAR",
+	"bit": "BIT", "bit varying": "BIT VARYING",
+	"smallint": "SMALLINT", "short": "SMALLINT", "int": "INTEGER", "integer": "INTEGER", "bigint": "BIGINT",
+	"numeric": "NUMERIC", "decimal": "NUMERIC", "dec": "NUMERIC",
+	"double": "DOUBLE", "double precision": "DOUBLE", "monetary": "MONETARY",
+	"date": "DATE", "time": "TIME", "timestamp": "TIMESTAMP", "datetime": "DATETIME",
+}
