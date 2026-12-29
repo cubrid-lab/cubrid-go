@@ -37,6 +37,12 @@ func TestParseDSN_Options(t *testing.T) {
 			wantTimeout:    2 * time.Second,
 		},
 		{
+			name:           "percent-encoded options",
+			dsn:            "cubrid://localhost/testdb?autocommit=%66alse&timeout=2%73&foo=1%3Bbar%3D2",
+			wantAutoCommit: false,
+			wantTimeout:    2 * time.Second,
+		},
+		{
 			name:           "autocommit true",
 			dsn:            "cubrid://dba@localhost:33000/testdb?autocommit=true",
 			wantAutoCommit: true,
@@ -80,6 +86,25 @@ func TestParseDSN_Options(t *testing.T) {
 			}
 			if cfg.timeout != tt.wantTimeout {
 				t.Errorf("timeout = %v, want %v", cfg.timeout, tt.wantTimeout)
+			}
+		})
+	}
+}
+
+func TestParseDSN_MalformedQuery(t *testing.T) {
+	const want = "cubrid: invalid DSN: malformed options; separate them with & and percent-encode special characters"
+	for name, query := range map[string]string{
+		"invalid timeout escape":          "timeout=%zz",
+		"mixed valid and malformed pairs": "autocommit=false&timeout=5s;readTimeout=1s",
+		"malformed unknown option":        "foo=1;bar=2&baz=3",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := parseDSN("cubrid://dba:s3cret@localhost/testdb?" + query)
+			if err == nil || err.Error() != want {
+				t.Fatalf("parseDSN error = %v, want %q", err, want)
+			}
+			if errors.Unwrap(err) != nil {
+				t.Fatal("malformed query error wraps a parser error that may quote input")
 			}
 		})
 	}

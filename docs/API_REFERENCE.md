@@ -119,10 +119,10 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&rea
 | `useSSL` and options that start with `ssl`, in any case, as the JDBC driver uses them | `cubrid: unknown TLS option in the DSN: ...` |
 | `tlsCA` or `tlsServerName` without `tls=true` | `cubrid: tlsCA and tlsServerName need tls=true` |
 | `tlsCA` file cannot be read or has no certificate | `cubrid: invalid tlsCA: cannot read the file: ...` or `the file has no PEM certificate` |
-| Options that cannot be parsed and contain `tls` | `cubrid: invalid DSN: malformed options; ...` |
+| Invalid percent escape or unescaped `;` in the query | `cubrid: invalid DSN: malformed options; ...` |
 | Missing database name | `cubrid: database name is required in DSN` |
 
-Other unknown options are ignored. These errors do not include the password. Only the wrong-scheme error quotes
+Other unknown options are ignored if the query is well formed. These errors do not include the password. Only the wrong-scheme error quotes
 part of the DSN: the scheme, lowercased. When `cubrid://` is missing, that is
 the text before the first `:`, usually the user name (`dba:secret@...` gives
 `got "dba"`), never the password.

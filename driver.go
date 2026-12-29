@@ -143,7 +143,12 @@ func parseDSN(dsn string) (*config, error) {
 
 	// The option values are not included in errors, so that a password
 	// pasted into an option by mistake is not logged.
-	q := u.Query()
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		// URL.Query silently drops malformed pairs, which can leave a
+		// requested timeout at its default or disable TLS.
+		return nil, errors.New("cubrid: invalid DSN: malformed options; separate them with & and percent-encode special characters")
+	}
 	if v := q.Get("autocommit"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
@@ -172,7 +177,7 @@ func parseDSN(dsn string) (*config, error) {
 		cfg.readTimeout = d
 	}
 
-	if err := cfg.parseTLSOptions(u.RawQuery); err != nil {
+	if err := cfg.parseTLSOptions(q); err != nil {
 		return nil, err
 	}
 

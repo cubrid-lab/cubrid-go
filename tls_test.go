@@ -772,10 +772,6 @@ func TestInvalidTLSOptions(t *testing.T) {
 	if _, err := parseDSN("cubrid://localhost/testdb?tls=true&tlsCA=/no/such/file"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a missing tlsCA file gives %v, want fs.ErrNotExist in its chain", err)
 	}
-	// Other malformed or unknown options are ignored, as before.
-	if _, err := parseDSN("cubrid://localhost/testdb?foo=1;bar=2&baz=3"); err != nil {
-		t.Errorf("a DSN without TLS options is now an error: %v", err)
-	}
 
 	for name, change := range map[string]func(*Config){
 		"TLSCA without TLS":         func(c *Config) { c.TLSCA = "/ca.pem" },
