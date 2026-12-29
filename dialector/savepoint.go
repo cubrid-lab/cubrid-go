@@ -70,7 +70,7 @@ func (d *Dialector) RollbackTo(tx *gorm.DB, name string) error {
 // Rollback takes no context, so it cannot be stopped: without an answer, it goes
 // on in its goroutine and holds the connection until the driver returns.
 // database/sql marks the transaction as ended before it calls the driver, so a
-// Commit is refused in the meantime.
+// Commit on a *sql.Tx is refused in the meantime; a pool of the application must do that itself.
 func rollbackWithin(transaction gorm.TxCommitter, limit time.Duration) error {
 	result := make(chan error, 1) // with room for a result that nobody waits for
 	go func() { result <- transaction.Rollback() }()
