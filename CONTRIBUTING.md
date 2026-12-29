@@ -80,6 +80,8 @@ For changes to Go `database/sql` connection/session semantics, result types and 
 
 For documentation-only or nonbehavioral changes, explain why a database run is unnecessary rather than manufacturing an integration result. The final **release candidate** still follows the repository's full live-CUBRID release gate, separate from ordinary PR path optimization. These expectations supplement, and do not weaken, the established review/CI rules.
 
+CI skips the Go checks and the live tests when a pull request changes only the documentation files listed in [`scripts/ci_scope.py`](scripts/ci_scope.py). Any other path runs all of them, and so does every push to `main`. The **CI gate** job always reports the result.
+
 ## Running Tests
 
 ### Unit Tests
