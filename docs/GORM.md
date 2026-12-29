@@ -15,7 +15,9 @@ Complete guide for using CUBRID with [GORM](https://gorm.io), Go's most popular 
   - [Custom Table Name](#custom-table-name)
   - [Column Tags](#column-tags)
   - [CUBRID Type Mapping](#cubrid-type-mapping)
+  - [The type tag](#the-type-tag)
 - [AutoMigrate](#automigrate)
+  - [Columns created without their type tag](#columns-created-without-their-type-tag)
 - [CRUD Operations](#crud-operations)
   - [Create](#create)
   - [Read](#read)
@@ -159,7 +161,7 @@ type User struct {
     Age       int       `gorm:"type:SMALLINT"`
     Balance   float64   `gorm:"type:DOUBLE;default:0"`
     IsActive  bool      `gorm:"default:true"`     // Stored as SMALLINT (0/1)
-    Bio       string    `gorm:"type:STRING"`       // CUBRID STRING type
+    Bio       string    `gorm:"size:1073741823"`  // CUBRID STRING type
     Avatar    []byte    `gorm:"type:BIT VARYING"` // BLOB cannot be read back yet, see below
     CreatedAt time.Time `gorm:"autoCreateTime"`
     UpdatedAt time.Time `gorm:"autoUpdateTime"`
@@ -187,7 +189,7 @@ func (User) TableName() string {
 | `size:100` | Sets column size | `VARCHAR(100)` |
 | `not null` | Disallow NULL | `NOT NULL` |
 | `default:0` | Set default value | `DEFAULT 0` |
-| `type:DOUBLE` | Force specific SQL type | `DOUBLE` |
+| `type:DOUBLE` | Use this SQL type, see [The type tag](#the-type-tag) | `DOUBLE` |
 | `uniqueIndex` | Create unique index | `CREATE UNIQUE INDEX` |
 | `index` | Create index | `CREATE INDEX` |
 | `column:col_name` | Custom column name | Uses `col_name` in DDL |
@@ -218,17 +220,25 @@ The dialector maps GORM schema types to CUBRID SQL types:
 
 > **`[]byte` fields.** The dialector creates `BLOB` columns for them, and the driver cannot read BLOB content yet: `Find` or `First` on such a model returns an error for a non-NULL value ([#115](https://github.com/cubrid-lab/cubrid-go/issues/115)). Until then, declare the field `gorm:"type:BIT VARYING"` if you need to read it back.
 
-**Custom types**: Use the `type:` tag to force any CUBRID-specific type:
+### The type tag
+
+The dialector sends the type in a `type:` tag as you write it:
 
 ```go
 type Event struct {
-    ID        int     `gorm:"primaryKey;autoIncrement"`
-    Price     float64 `gorm:"type:MONETARY"`
-    EventDate string  `gorm:"type:DATE"`
-    EventTime string  `gorm:"type:TIME"`
-    Tags      string  `gorm:"type:SET(VARCHAR(50))"`
+    ID        int64     `gorm:"type:INTEGER;primaryKey;autoIncrement"` // INTEGER AUTO_INCREMENT
+    Price     float64   `gorm:"type:numeric(10,2);default:0"`          // numeric(10,2) DEFAULT 0
+    EventDate time.Time `gorm:"type:DATE"`
+    Report    string    `gorm:"type:varchar(100000)"`
 }
 ```
+
+- Write the length, precision and scale inside the type. The tags `size`, `precision` and `scale` do not change a tagged type, so `type:numeric;precision:10;scale:2` sends `numeric`, which has no decimal places on CUBRID.
+- GORM reads the words `bool`, `int`, `uint`, `float`, `string`, `time` and `bytes`, in upper or lower case, as **its own** type names. They are mapped with the table above: `type:STRING` gives `VARCHAR(256)`, `type:TIME` gives `DATETIME`, and `type:INT` on an `int64` field gives `BIGINT`. For CUBRID's `STRING`, use `size:1073741823`. For `INT`, write `type:INTEGER`. For `TIME`, use a Go type with GORM's `GormDBDataType` method.
+- A Go type that names its type only in GORM's `GormDataType` method, without a tag, becomes `VARCHAR(256)`. Add a tag to choose the type.
+- The driver cannot read every CUBRID type yet. See [the type list](../README.md#cubrid--go-results).
+
+cubrid-go v0.3.0 and earlier ignore the tag: the column became `VARCHAR(256)`, or the text of the `default` tag was sent as its type. See [Columns created without their type tag](#columns-created-without-their-type-tag).
 
 ---
 
@@ -255,6 +265,27 @@ db.AutoMigrate(&User{}, &Product{}, &Order{})
 - Drop tables
 
 > **Note**: CUBRID DDL statements auto-commit. AutoMigrate cannot be rolled back.
+
+### Columns created without their type tag
+
+cubrid-go v0.3.0 and earlier ignored the `type:` tag, so a table from such a release can have a `VARCHAR(256)` column where the model says `varchar(100000)` or `numeric(10,2)`. After you upgrade:
+
+- New tables and new columns get the tagged type.
+- `AutoMigrate` leaves an existing column alone when its field has a `type:` tag. It sends no `ALTER TABLE` for it, so the stored data does not change. For a column that is still `VARCHAR(256)` while the tag says something else, it logs a warning on each run:
+
+  ```
+  cubrid: column "events"."report" is VARCHAR(256), but its type tag says varchar(100000); AutoMigrate does not change it
+  ```
+
+- The program works with the old column as before.
+
+To correct the column, change it yourself. The statement can fail or change stored values when a value does not fit the new type, for example the text `n/a` in a column that becomes `NUMERIC`. So back up the table and try the statement on a copy first:
+
+```sql
+ALTER TABLE events MODIFY COLUMN report VARCHAR(100000);
+```
+
+If the column has `NOT NULL` or `DEFAULT`, write them again in the statement. To keep the old column instead, write `type:varchar(256)` in the tag.
 
 ---
 

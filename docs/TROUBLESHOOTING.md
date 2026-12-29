@@ -410,6 +410,10 @@ If the table already exists with a different schema, AutoMigrate adds missing co
 db.Exec("ALTER TABLE users MODIFY COLUMN email VARCHAR(500)")
 ```
 
+### AutoMigrate warns that a column is VARCHAR(256)
+
+cubrid-go v0.3.0 and earlier ignored `type:` tags and created the column as `VARCHAR(256)`. AutoMigrate does not change it. See [Columns created without their type tag](GORM.md#columns-created-without-their-type-tag).
+
 ### AUTOINCREMENT vs AUTO_INCREMENT
 
 GORM's base migrator may emit `AUTOINCREMENT` (SQLite style). The cubrid-go `FullDataTypeOf` automatically replaces it with CUBRID's `AUTO_INCREMENT`:

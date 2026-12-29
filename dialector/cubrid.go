@@ -127,6 +127,10 @@ func (d *Dialector) Explain(sql string, vars ...interface{}) string {
 
 // DataTypeOf maps a GORM schema field to a CUBRID SQL data type.
 func (d *Dialector) DataTypeOf(field *schema.Field) string {
+	if tagged := taggedType(field); tagged != "" {
+		return tagged
+	}
+
 	// AUTO_INCREMENT fields must use INTEGER or BIGINT.
 	// We append AUTO_INCREMENT directly so FullDataTypeOf includes it in the DDL.
 	if field.AutoIncrement {
@@ -181,16 +185,11 @@ func (d *Dialector) DataTypeOf(field *schema.Field) string {
 	case schema.Bytes:
 		return "BLOB"
 	default:
-		return d.dataTypeFromTag(field)
+		// A Go type that names its own type in GormDataType. It becomes text,
+		// not a column of that name: the driver cannot read some of them, such
+		// as JSON.
+		return "VARCHAR(256)"
 	}
-}
-
-// dataTypeFromTag reads the `type` struct tag or falls back to VARCHAR(256).
-func (d *Dialector) dataTypeFromTag(field *schema.Field) string {
-	if field.HasDefaultValue && field.DefaultValue != "" {
-		return field.DefaultValue
-	}
-	return "VARCHAR(256)"
 }
 
 // Migrator returns a CUBRID-specific migrator.

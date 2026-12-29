@@ -258,7 +258,7 @@ Measure under production-like load and adjust from there. If requests begin queu
 | Parameterized queries (`?`) | ✅ | Values are bound, never interpolated ([details](docs/API_REFERENCE.md#parameter-binding)) |
 | Transactions (`Begin/Commit/Rollback`) | ✅ | |
 | GORM dialector | ✅ | Models, migrations, CRUD; separate module `github.com/cubrid-lab/cubrid-go/dialector` |
-| GORM AutoMigrate | ✅ | Create tables, add columns |
+| GORM AutoMigrate | ✅ | Create tables, add columns; `type:` tags are sent as written ([rules](docs/GORM.md#the-type-tag)) |
 | Server-side cursor / lazy fetch | ✅ | Batches of 100 rows |
 | Result streaming (FETCH) | ✅ | Memory-efficient |
 | Last insert ID | ✅ | The first key that the `INSERT` itself generated ([details](docs/API_REFERENCE.md#lastinsertid)) |
@@ -320,6 +320,7 @@ See [Parameter Binding](docs/API_REFERENCE.md#parameter-binding) for details.
 | `Bytes` | `BLOB` (cannot be read back yet: use `type:BIT VARYING`, [#115](https://github.com/cubrid-lab/cubrid-go/issues/115)) |
 | Auto-increment (≤32) | `INTEGER AUTO_INCREMENT` |
 | Auto-increment (>32) | `BIGINT AUTO_INCREMENT` |
+| Any, with a `type:` tag | the type in the tag ([rules](docs/GORM.md#the-type-tag)) |
 
 ## Error Types
 
@@ -441,7 +442,7 @@ Yes. Use `db.Begin()` to start a transaction, then `tx.Commit()` or `tx.Rollback
 
 ### Does GORM AutoMigrate work with CUBRID?
 
-Yes. The GORM dialector supports `AutoMigrate` for creating and updating table schemas.
+Yes. `AutoMigrate` creates tables and adds missing columns. It does not change the type of an existing column: see [AutoMigrate](docs/GORM.md#automigrate).
 
 ## Development setup
 
