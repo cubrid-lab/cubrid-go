@@ -10,6 +10,7 @@ import (
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 )
 
 type queriedRow struct{ ID int }
@@ -25,6 +26,13 @@ var errQueryPool = errors.New("query pool has no rows")
 func (p *queryPool) QueryContext(_ context.Context, query string, args ...interface{}) (*sql.Rows, error) {
 	p.queries = append(p.queries, fmt.Sprint(query, args))
 	return nil, errQueryPool
+}
+
+var sentRow = &sql.Row{}
+
+func (p *queryPool) QueryRowContext(_ context.Context, query string, args ...interface{}) *sql.Row {
+	p.queries = append(p.queries, fmt.Sprint(query, args))
+	return sentRow
 }
 
 // find runs a query on a new pool and returns what was sent and the error.
@@ -81,6 +89,9 @@ func TestLockingClause(t *testing.T) {
 	for want, l := range map[string]clause.Locking{
 		" FOR UPDATE[]":                   {Strength: "UPDATE"},
 		` FOR UPDATE OF "queried_rows"[]`: {Strength: "UPDATE", Table: clause.Table{Name: clause.CurrentTable}},
+		// GORM writes the strength as it is, so a table can be part of it.
+		` FOR UPDATE OF queried_rows[]`:                 {Strength: "UPDATE OF queried_rows"},
+		` FOR update of "queried_rows" , [my], dba.t[]`: {Strength: `update of "queried_rows" , [my], dba.t`},
 	} {
 		if got, err := find(t, gorm.Config{}, lock(l)); got != `SELECT * FROM "queried_rows"`+want || err != nil {
 			t.Errorf("got %s, error %v, want %s", got, err, want)
@@ -91,11 +102,45 @@ func TestLockingClause(t *testing.T) {
 		"FOR UPDATE NOWAIT":      {Strength: "UPDATE", Options: "NOWAIT"},
 		"FOR UPDATE SKIP LOCKED": {Strength: "UPDATE", Options: "SKIP LOCKED"},
 		"FOR NO KEY UPDATE":      {Strength: "NO KEY UPDATE"},
+		"FOR UPDATE OF t NOWAIT": {Strength: "UPDATE OF t NOWAIT"},
+		"FOR UPDATE OF":          {Strength: "UPDATE OF"},
+		"FOR UPDATED":            {Strength: "UPDATED"},
 	} {
 		got, err := find(t, gorm.Config{}, lock(l))
 		if got != "" || err == nil || !strings.Contains(err.Error(), fmt.Sprintf("cubrid: unsupported locking clause %q", name)) {
 			t.Errorf("%s: sent %q, error %v", name, got, err)
 		}
+	}
+}
+
+// Row has no error of its own to return, and GORM returns a nil *sql.Row if a
+// query fails before it is sent. Scan must return the error, not panic.
+func TestRowReturnsErrorFromBeforeTheQuery(t *testing.T) {
+	pool := &queryPool{}
+	db, err := gorm.Open(&Dialector{conn: pool}, &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := func() *gorm.DB { return db.Model(&queriedRow{}).Select("id") }
+	refused := rows().Clauses(clause.Locking{Strength: "SHARE"})
+	failed := rows()
+	_ = failed.AddError(gorm.ErrInvalidData)
+
+	var id int
+	if err := refused.Row().Scan(&id); err == nil || !strings.Contains(err.Error(), `unsupported locking clause "FOR SHARE"`) {
+		t.Errorf("refused lock: %v", err)
+	}
+	if err := failed.Row().Err(); !errors.Is(err, gorm.ErrInvalidData) {
+		t.Errorf("earlier error: %v", err)
+	}
+	if sent, err := rows().Clauses(clause.Locking{Strength: "SHARE"}).Rows(); sent != nil || err == nil {
+		t.Errorf("Rows: %v, error %v", sent, err)
+	}
+	if len(pool.queries) != 0 {
+		t.Errorf("sent %q", pool.queries)
+	}
+	if row := rows().Row(); row != sentRow || len(pool.queries) != 1 {
+		t.Errorf("a query that is sent: row %v, sent %q", row, pool.queries)
 	}
 }
 

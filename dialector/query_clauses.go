@@ -1,8 +1,12 @@
 package dialector
 
 import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -32,6 +36,13 @@ func (offset offsetOnly) Build(builder clause.Builder) {
 	builder.AddVar(builder, int(offset))
 }
 
+// updateLock matches the strengths of the locks that CUBRID has: UPDATE, and
+// UPDATE OF with a list of tables, each quoted or not and with or without its
+// schema. A word after the list, such as NOWAIT, does not match.
+var updateLock = regexp.MustCompile("(?i)^\\s*UPDATE(\\s+OF\\s+" + lockedTable + "(\\s*,\\s*" + lockedTable + ")*)?\\s*$")
+
+const lockedTable = "(\"[^\"]*\"|`[^`]*`|\\[[^\\]]*\\]|[^\\s,\"`\\[])+"
+
 // buildLockingClause renders FOR UPDATE [OF table], the only row lock that a
 // CUBRID query can ask for. Any other lock sets an error, so the query is not
 // sent. The clause is written anyway: GORM drops the error of a subquery, and
@@ -40,9 +51,35 @@ func buildLockingClause(c clause.Clause, builder clause.Builder) {
 	stmt, isStatement := builder.(*gorm.Statement)
 	locking, isLocking := c.Expression.(clause.Locking)
 	if isStatement && isLocking && c.Builder == nil &&
-		(!strings.EqualFold(locking.Strength, clause.LockingStrengthUpdate) || locking.Options != "") {
+		(!updateLock.MatchString(locking.Strength) || locking.Options != "") {
 		_ = stmt.AddError(fmt.Errorf("cubrid: unsupported locking clause %q: only FOR UPDATE [OF table] is supported",
 			strings.TrimSpace("FOR "+locking.Strength+" "+locking.Options)))
 	}
 	c.Build(builder)
 }
+
+// registerRowError makes db.Row return the error of a query that fails before
+// it is sent, for example because of a lock that CUBRID does not have. GORM
+// returns a nil *sql.Row there, and its Scan panics.
+func registerRowError(db *gorm.DB) error {
+	return db.Callback().Row().After("gorm:row").Register("cubrid:row_error", func(db *gorm.DB) {
+		// "rows" is false for Row and true for Rows, which returns the error itself.
+		rows, ok := db.Get("rows")
+		if _, sent := db.Statement.Dest.(*sql.Row); ok && rows == false && !sent && db.Error != nil {
+			db.Statement.Dest = errorRow(db.Error)
+		}
+	})
+}
+
+// errorRow returns a row whose Scan and Err return err. Only database/sql can
+// put an error into a row, so it comes from a pool that cannot connect.
+func errorRow(err error) *sql.Row {
+	pool := sql.OpenDB(failingConnector{err})
+	defer func() { _ = pool.Close() }()
+	return pool.QueryRow("")
+}
+
+type failingConnector struct{ err error }
+
+func (c failingConnector) Connect(context.Context) (driver.Conn, error) { return nil, c.err }
+func (c failingConnector) Driver() driver.Driver                        { return nil }

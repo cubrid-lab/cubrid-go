@@ -430,7 +430,9 @@ db.Transaction(func(tx *gorm.DB) error {
 })
 ```
 
-CUBRID has only `FOR UPDATE` and `FOR UPDATE OF table`. `FOR SHARE`, `NOWAIT`, `SKIP LOCKED` and any other strength return an error that starts with `cubrid: unsupported locking clause`, and the query is not sent. In a subquery, such a lock stays in the SQL, so the server refuses the outer query.
+CUBRID has only `FOR UPDATE` and `FOR UPDATE OF table`. To lock the rows of one table in a join, set `Table: clause.Table{Name: "users"}`, or write the table into the strength: `Strength: "UPDATE OF users"`.
+
+`FOR SHARE`, `NOWAIT`, `SKIP LOCKED` and any other strength return an error that starts with `cubrid: unsupported locking clause`, and the query is not sent. `Row()` has no error to return, so there `Scan` and `Err` of the row return it. In a subquery, such a lock stays in the SQL, so the server refuses the outer query.
 
 ### Joins
 

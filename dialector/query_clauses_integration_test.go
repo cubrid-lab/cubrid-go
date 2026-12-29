@@ -39,6 +39,27 @@ func TestQueryClausesIntegration(t *testing.T) {
 		}
 	}
 
+	// First adds an ORDER BY and a LIMIT in front of the lock.
+	stmt := &gorm.Statement{DB: db}
+	if err := stmt.Parse(&liveRow{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, strength := range []string{"UPDATE", "UPDATE OF " + stmt.Table} {
+		err := db.Transaction(func(tx *gorm.DB) error {
+			var row liveRow
+			if err := tx.Clauses(clause.Locking{Strength: strength}).First(&row, "name = ?", "b").Error; err != nil {
+				return err
+			}
+			if row.Name != "b" {
+				return fmt.Errorf("row %+v, want b", row)
+			}
+			return tx.Model(&row).Update("kind", "locked").Error
+		})
+		if err != nil {
+			t.Errorf("First, FOR %s: %v", strength, err)
+		}
+	}
+
 	// The dialector refuses these. The outer query is refused by the server.
 	for name, tx := range map[string]*gorm.DB{
 		"FOR SHARE":              lock(clause.Locking{Strength: "SHARE"}),
@@ -50,6 +71,10 @@ func TestQueryClausesIntegration(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "cubrid: unsupported locking clause") || len(names) != 0 {
 			t.Errorf("%s: rows %v, error %v", name, names, err)
 		}
+	}
+	var id int
+	if err := lock(clause.Locking{Strength: "SHARE"}).Select("id").Row().Scan(&id); err == nil || !strings.Contains(err.Error(), "cubrid: unsupported locking clause") {
+		t.Errorf("Row with FOR SHARE: %v", err)
 	}
 	var names []string
 	outer := rows().Where("id IN (?)", db.Model(&liveRow{}).Select("id").Clauses(clause.Locking{Strength: "SHARE"}))
