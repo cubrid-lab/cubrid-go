@@ -2,7 +2,7 @@
 
 **Status:** Accepted on 2026-12-29 by the maintainer (@yeongseon) in [#176](https://github.com/cubrid-lab/cubrid-go/pull/176). A change to a rule on this page needs a pull request that says so. The page changes no code; section 6 lists what the code does not do yet. Parent: [#60](https://github.com/cubrid-lab/cubrid-go/issues/60). It covers [#68](https://github.com/cubrid-lab/cubrid-go/issues/68) (interfaces and ownership), [#69](https://github.com/cubrid-lab/cubrid-go/issues/69) (recovery and retry), [#70](https://github.com/cubrid-lab/cubrid-go/issues/70) (values) and [#72](https://github.com/cubrid-lab/cubrid-go/issues/72) (verification).
 
-"Exists" means the code is on `main`. "Live" means a test in this repository checks it against a real CUBRID server; CI runs those tests on CUBRID 11.4 for every pull request. The manual [release preflight](RELEASE_PROCESS.md#3-preflight-and-merge) runs them on 10.2, 11.0, 11.2 and 11.4. A test that is only named as "missing" has not been written.
+"Exists" means the code is on `main`. "Live" means a test in this repository checks it against a real CUBRID server; CI runs those tests on CUBRID 11.4 for every pull request that changes more than documentation. The manual [release preflight](RELEASE_PROCESS.md#3-preflight-and-merge) runs them on 10.2, 11.0, 11.2 and 11.4. A test that is only named as "missing" has not been written.
 
 ## 1. Who owns what
 
@@ -37,7 +37,7 @@ Implementing an interface promises only what the "Contract" column says.
 | `Rows`, `RowsColumnTypeDatabaseTypeName` | exists | names as the server sends them | none |
 | `RowsColumnTypeLength`, `...Nullable`, `...PrecisionScale`, `...ScanType` | exists | unknown is reported as unknown, never guessed; a `NOT NULL` column in a statement with a join or `WITH ROLLUP` is unknown | none |
 | `RowsNextResultSet` | unsupported | a text with several statements returns the first result | adding it later is additive |
-| `Result` | exists | `RowsAffected` is the server's count. `LastInsertId` is the first key that this `INSERT` generated, 0 if it generated none, and an error if the driver cannot tell ([rules and limits](API_REFERENCE.md#lastinsertid)) | none |
+| `Result` | exists | `RowsAffected` is the server's count. `LastInsertId` is the first key that this `INSERT` generated, 0 if it generated none, and usually an error if the driver cannot tell. For a view, or a table that the user cannot read, it can be the id of an earlier `INSERT` ([rules and limits](API_REFERENCE.md#lastinsertid)) | none |
 
 `SessionResetter` is the only one worth adding on current evidence. Failure case to write first:
 
@@ -77,9 +77,11 @@ Every reconnect starts a new generation. A handle or cursor from an earlier gene
 | Malformed reply | unknown | an error that says "malformed CAS reply". It adds "execution outcome unknown" only for a frame length that is not possible, not for a body that does not parse | **never automatic** | retired | `TestMalformedRepliesRetireConnection` |
 | Context canceled or past its deadline while a reply is awaited | unknown | the context's error | **never automatic** | retired | `TestPreparedPathsRetireConnOnCancel`, `TestDirectPathsRetireConnOnCancel` |
 | Context already over before the request | no | the context's error | safe | unchanged | `TestPreparedPathsAlreadyCanceledSendNothing` |
-| Reply arrived, then the context ended | yes | none: the result is returned (for `CALL`, see below) | not needed | unchanged | `TestReplyThatArrivedWinsOverLateCancel` |
+| Reply arrived, then the context ended | yes | none: the result is returned (for `CALL` and for the key of an `INSERT`, see below) | not needed | unchanged | `TestReplyThatArrivedWinsOverLateCancel` |
 | `CALL` or `EVALUATE` ran, then reading its value or its `COMMIT` failed, was canceled or timed out | yes; with autocommit on, whether its work was committed is unknown | "the CALL ran, but ..."; it wraps the context's error when the context ended, and is never `driver.ErrBadConn` | **never automatic** | retired, except when only the value is missing from a complete reply | `TestCallFailureAfterItRanIsReportedOnce`, `TestCallInterruptedAfterItRan`, `TestCallWithoutItsAnnouncedValueIsAnError` |
 | A later statement in the text of a `CALL` or `EVALUATE` made the server commit before it replied | yes, and committed | `Exec`: none. `Query`: `rows.Next` returns an error that says that the work is committed and the value is not available | **never** | unchanged | `TestCallInCommittedBatch`, live `TestCallBatchIntegration` |
+| `INSERT` ran, then reading its generated key failed, was canceled or timed out | yes | none from `Exec`; `LastInsertId` returns the error, which is never `driver.ErrBadConn` | **never** run the `INSERT` again. In a transaction, its work is lost with the session | retired, except after a server error in a complete reply | `TestInsertLookupFails`, `TestInsertLookupNotSent` |
+| `Exec` of a text with several statements ran, then the `COMMIT` that the driver sends failed | yes; whether the work was committed is unknown | "the statements ran, but committing them ..."; never `driver.ErrBadConn` | **never automatic** | retired | `TestAutocommittedTextWhoseCommitFails` |
 | Server error in a complete reply | failed on the server | the server's error | the application decides | unchanged | `TestDirectExecServerErrorIsNotRetried` |
 | `CAS_ER_STMT_POOLING` for a prepared handle | no | none if the driver can prepare it again and the second run works. Otherwise the error of that step, also when it is `CAS_ER_STMT_POOLING` again | done by the driver, once | unchanged | `TestPreparedExecReprepareOnStmtPooling`, live `TestIntegrationStmtPoolingErrorDoesNotConsumeSerial` |
 | Prepared statement from an earlier generation | no | `driver.ErrBadConn`, or an explicit error while the connection has open rows | done by `database/sql` in the first case | unchanged | `TestStalePreparedStmtIsNotSentOnNewSession`, `TestStaleStatementDoesNotBlockPinnedConnWithOpenRows` |
@@ -184,6 +186,7 @@ A test counts as evidence for a server version only if it ran SQL on that versio
 | `INSERT` sent, reply lost | the error says "outcome unknown"; a unique marker shows 0 or 1 rows, never 2 | fake server only | blocks |
 | Context ends while the server works | the context's error; the connection is not reused | live for `FETCH`, fake server for the rest | blocks |
 | `COMMIT` reply lost | error, never success | fake server only | blocks |
+| TLS | a query over TLS; a wrong host name and an unknown CA are errors, and nothing is sent in plain text | offline in CI; `TestLiveTLS` is run by hand | warns |
 | Outside consumer | an empty module runs `go get` for the candidate, compiles and runs one query | in the release preflight | blocks |
 | Other server versions | the live suite on 10.2, 11.0 and 11.2 | in the release preflight | blocks |
 | Oldest supported Go | build and offline tests on the version in `go.mod` | in CI and in the release preflight | blocks |

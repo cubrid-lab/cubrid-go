@@ -302,7 +302,7 @@ See [Parameter Binding](docs/API_REFERENCE.md#parameter-binding) for details.
 | `BIT`, `BIT VARYING` | `[]byte` |
 | `BLOB`, `CLOB` | not supported yet: reading a non-NULL value returns an error; convert with `BLOB_TO_BIT` / `CLOB_TO_CHAR` ([#115](https://github.com/cubrid-lab/cubrid-go/issues/115)) |
 | `TIMESTAMPTZ`, `TIMESTAMPLTZ`, `DATETIMETZ`, `DATETIMELTZ` | `time.Time` in the value's own zone |
-| `SET`, `MULTISET`, `SEQUENCE` | not supported yet: reading one returns an error (the Go mapping is open in [#70](https://github.com/cubrid-lab/cubrid-go/issues/70)) |
+| `SET`, `MULTISET`, `SEQUENCE` | not supported yet: reading one returns an error (planned [Go mapping](docs/DRIVER_CONTRACT.md#collections)) |
 
 ## GORM Type Mapping
 
