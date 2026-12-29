@@ -279,6 +279,8 @@ users := []User{
 db.Create(&users)
 ```
 
+A slice can mix records with and without an ID. The ones without get a generated ID. CUBRID does not move its counter when you give an ID yourself, so a later generated ID can meet it and fail with a duplicate key.
+
 ### Read
 
 ```go
@@ -671,13 +673,13 @@ db.Select("name", "email").Find(&users)
 
 ### AUTO_INCREMENT Handling
 
-The dialector handles AUTO_INCREMENT specially in DDL:
+The dialector handles AUTO_INCREMENT specially:
 
 1. `DataTypeOf()` appends `AUTO_INCREMENT` directly to the type: `INTEGER AUTO_INCREMENT`
-2. `DefaultValueOf()` returns empty expression for auto-increment fields (prevents `DEFAULT` clause)
+2. `DefaultValueOf()` returns `NULL` for auto-increment fields, because CUBRID then generates the key. It is used only for a slice in which some records have an ID
 3. `FullDataTypeOf()` strips any trailing ` DEFAULT ` that GORM's base migrator may add
 
-This ensures clean DDL like:
+So the DDL looks like this:
 ```sql
 CREATE TABLE users (
     "id" INTEGER AUTO_INCREMENT,
