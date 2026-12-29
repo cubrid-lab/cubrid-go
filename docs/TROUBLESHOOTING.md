@@ -27,6 +27,8 @@ Common issues and solutions when using cubrid-go.
   - [Limit or Order on Update and Delete](#limit-or-order-on-update-and-delete)
   - [BOOLEAN field stored as SMALLINT](#boolean-field-stored-as-smallint)
   - [AutoMigrate fails on existing table](#automigrate-fails-on-existing-table)
+  - [AutoMigrate warns that a column is not what the model says](#automigrate-warns-that-a-column-is-not-what-the-model-says)
+  - [AutoMigrate cannot create a foreign key (error -921)](#automigrate-cannot-create-a-foreign-key-error--921)
   - [AUTOINCREMENT vs AUTO_INCREMENT](#autoincrement-vs-auto_increment)
   - [Empty DEFAULT clause in DDL](#empty-default-clause-in-ddl)
 - [Type Issues](#type-issues)
@@ -419,9 +421,17 @@ If the table already exists with a different schema, AutoMigrate adds missing co
 db.Exec("ALTER TABLE users MODIFY COLUMN email VARCHAR(500)")
 ```
 
-### AutoMigrate warns that a column is VARCHAR(256)
+### AutoMigrate warns that a column is not what the model says
 
-cubrid-go v0.3.0 and earlier ignored `type:` tags and created the column as `VARCHAR(256)`. AutoMigrate does not change it. See [Columns created without their type tag](GORM.md#columns-created-without-their-type-tag).
+```
+cubrid: column "events"."report" is VARCHAR(256), but the model says varchar(100000); AutoMigrate does not change it
+```
+
+The `type:` tag was changed after the column was created, or the table comes from cubrid-go v0.3.0 or earlier, which ignored these tags. AutoMigrate does not change such a column. See [Columns created without their type tag](GORM.md#columns-created-without-their-type-tag).
+
+### AutoMigrate cannot create a foreign key (error -921)
+
+The foreign key and the key that it refers to have different types. Usually the key column was created by cubrid-go v0.3.0 or earlier without its `type:` tag. See [Columns created without their type tag](GORM.md#columns-created-without-their-type-tag).
 
 ### AUTOINCREMENT vs AUTO_INCREMENT
 

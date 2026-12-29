@@ -1,8 +1,10 @@
 package dialector
 
 import (
+	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"gorm.io/gorm"
@@ -94,28 +96,85 @@ func ownTagType(field *schema.Field) string {
 	return sqlType
 }
 
-// varchar256 matches the ways to write VARCHAR(256) in a tag.
-var varchar256 = regexp.MustCompile(`(?i)^\s*(VARCHAR|CHAR(ACTER)?\s+VARYING)\s*\(\s*256\s*\)`)
-
 // MigrateColumn compares an existing column with its field, for AutoMigrate. A
 // column whose field has a type tag stays as it is: the SQL that GORM sends to
 // change a type is a syntax error on CUBRID, and changing a type can fail or
-// lose data, so that is left to the application. Earlier releases ignored the
-// tag and created such columns as VARCHAR(256). AutoMigrate logs a warning for
-// a column that still looks like that.
+// lose data, so that is left to the application. AutoMigrate logs a warning if
+// the column is not what the model says. Earlier releases ignored the tag and
+// created most of these columns as VARCHAR(256).
 func (m *Migrator) MigrateColumn(dst interface{}, field *schema.Field, column gorm.ColumnType) error {
 	if taggedType(field) == "" {
 		return m.Migrator.MigrateColumn(dst, field, column)
 	}
-	want := m.DataTypeOf(field)
-	length, _ := column.Length()
-	if field.IgnoreMigration || length != 256 || !strings.EqualFold(column.DatabaseTypeName(), "VARCHAR") || varchar256.MatchString(want) {
+	is, want := describeColumn(column), m.DataTypeOf(field)
+	differs := differsFrom(column, want)
+	if nullable, known := column.Nullable(); known && nullable && field.NotNull && !field.PrimaryKey {
+		is, want, differs = is+" without NOT NULL", want+" NOT NULL", true
+	}
+	if field.IgnoreMigration || !differs {
 		return nil
 	}
 	return m.RunWithValue(dst, func(stmt *gorm.Statement) error {
 		m.DB.Logger.Warn(m.DB.Statement.Context,
-			"cubrid: column %q.%q is VARCHAR(256), but its type tag says %s; AutoMigrate does not change it",
-			stmt.Table, field.DBName, want)
+			"cubrid: column %q.%q is %s, but the model says %s; AutoMigrate does not change it",
+			stmt.Table, field.DBName, is, want)
 		return nil
 	})
+}
+
+// describeColumn returns the type of a column as the server reports it.
+func describeColumn(column gorm.ColumnType) string {
+	text := column.DatabaseTypeName()
+	if precision, scale, ok := column.DecimalSize(); ok {
+		return fmt.Sprintf("%s(%d,%d)", text, precision, scale)
+	}
+	if length, ok := column.Length(); ok {
+		return fmt.Sprintf("%s(%d)", text, length)
+	}
+	return text
+}
+
+// differsFrom reports whether an existing column has another type, length or
+// decimal size than the type tag. It says no if it cannot tell, for example for
+// a type that it does not know. Only a VARCHAR(256) column is then reported,
+// because that is what earlier releases created for any tag.
+func differsFrom(column gorm.ColumnType, tag string) bool {
+	name := column.DatabaseTypeName()
+	length, hasLength := column.Length()
+	want := typeInTag.FindStringSubmatch(strings.Join(strings.Fields(strings.ToLower(tag)), " "))
+	if want == nil || serverTypeNames[want[1]] == "" || strings.Contains(want[4], "time zone") ||
+		want[2] == "" && serverTypeNames[want[1]] == "VARCHAR" {
+		return name == "VARCHAR" && length == 256
+	}
+	if name == "" {
+		return false
+	}
+	if name != serverTypeNames[want[1]] {
+		return true
+	}
+	if want[2] == "" {
+		return false
+	}
+	size, _ := strconv.ParseInt(want[2], 10, 64)
+	if precision, scale, ok := column.DecimalSize(); ok {
+		wantScale, _ := strconv.ParseInt(want[3], 10, 64) // NUMERIC(10) is NUMERIC(10,0)
+		return precision != size || scale != wantScale
+	}
+	return hasLength && length != size
+}
+
+// typeInTag splits a type, in lower case and with single spaces, into its name,
+// its length or precision, its scale, and the rest.
+var typeInTag = regexp.MustCompile(`^([a-z]+(?: varying| precision)?) ?(?:\( ?(\d+) ?(?:, ?(\d+) ?)?\))?(.*)$`)
+
+// serverTypeNames maps the names of types in SQL to those that the driver
+// reports. FLOAT is not here, because FLOAT(n) can be a DOUBLE.
+var serverTypeNames = map[string]string{
+	"char": "CHAR", "character": "CHAR",
+	"varchar": "VARCHAR", "char varying": "VARCHAR", "character varying": "VARCHAR",
+	"bit": "BIT", "bit varying": "BIT VARYING",
+	"smallint": "SMALLINT", "short": "SMALLINT", "int": "INTEGER", "integer": "INTEGER", "bigint": "BIGINT",
+	"numeric": "NUMERIC", "decimal": "NUMERIC", "dec": "NUMERIC",
+	"double": "DOUBLE", "double precision": "DOUBLE", "monetary": "MONETARY",
+	"date": "DATE", "time": "TIME", "timestamp": "TIMESTAMP", "datetime": "DATETIME",
 }

@@ -106,7 +106,8 @@ type existingTable struct {
 
 type existingColumn struct {
 	name, typeName string
-	length         int64
+	length, scale  int64 // length is the precision of a NUMERIC
+	notNull        bool
 }
 
 func (e *existingTable) Connect(context.Context) (driver.Conn, error) { return existingConn{e}, nil }
@@ -123,7 +124,7 @@ func (c existingConn) ExecContext(_ context.Context, query string, _ []driver.Na
 }
 func (c existingConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
 	if strings.HasPrefix(query, "SELECT COUNT(*)") {
-		return &existingRows{columns: []existingColumn{{"count", "BIGINT", 0}}, count: true}, nil
+		return &existingRows{columns: []existingColumn{{name: "count", typeName: "BIGINT"}}, count: true}, nil
 	}
 	return &existingRows{columns: c.table.columns}, nil
 }
@@ -149,9 +150,14 @@ func (r *existingRows) Next(dest []driver.Value) error {
 }
 func (r *existingRows) ColumnTypeDatabaseTypeName(i int) string { return r.columns[i].typeName }
 func (r *existingRows) ColumnTypeLength(i int) (int64, bool) {
-	return r.columns[i].length, r.columns[i].length > 0
+	return r.columns[i].length, r.columns[i].length > 0 && r.columns[i].typeName != "NUMERIC"
 }
-func (r *existingRows) ColumnTypeNullable(int) (nullable, ok bool) { return true, true }
+func (r *existingRows) ColumnTypePrecisionScale(i int) (precision, scale int64, ok bool) {
+	return r.columns[i].length, r.columns[i].scale, r.columns[i].typeName == "NUMERIC"
+}
+func (r *existingRows) ColumnTypeNullable(i int) (nullable, ok bool) {
+	return !r.columns[i].notNull, true
+}
 
 // warnings records what GORM would log as a warning.
 type warnings struct {
@@ -190,12 +196,12 @@ type migratedRow struct {
 // it must say which column is wrong.
 func TestAutoMigrateKeepsColumnsCreatedWithoutTheirTag(t *testing.T) {
 	db, table, logged := openExisting(t,
-		existingColumn{"id", "BIGINT", 0},
-		existingColumn{"body", "VARCHAR", 256},
-		existingColumn{"price", "VARCHAR", 256},
-		existingColumn{"code", "VARCHAR", 256},
-		existingColumn{"day", "DATE", 0},
-		existingColumn{"name", "VARCHAR", 256},
+		existingColumn{name: "id", typeName: "BIGINT"},
+		existingColumn{name: "body", typeName: "VARCHAR", length: 256},
+		existingColumn{name: "price", typeName: "VARCHAR", length: 256},
+		existingColumn{name: "code", typeName: "VARCHAR", length: 256},
+		existingColumn{name: "day", typeName: "DATE"},
+		existingColumn{name: "name", typeName: "VARCHAR", length: 256},
 	)
 	if err := db.AutoMigrate(&migratedRow{}); err != nil {
 		t.Fatal(err)
@@ -204,22 +210,82 @@ func TestAutoMigrateKeepsColumnsCreatedWithoutTheirTag(t *testing.T) {
 		t.Errorf("AutoMigrate changed the table: %q", table.ddl)
 	}
 	if len(logged.lines) != 2 ||
-		!strings.Contains(logged.lines[0], `"migrated_rows"."body" is VARCHAR(256), but its type tag says varchar(100000)`) ||
-		!strings.Contains(logged.lines[1], `"migrated_rows"."price" is VARCHAR(256), but its type tag says numeric(10,2)`) {
+		!strings.Contains(logged.lines[0], `"migrated_rows"."body" is VARCHAR(256), but the model says varchar(100000)`) ||
+		!strings.Contains(logged.lines[1], `"migrated_rows"."price" is VARCHAR(256), but the model says numeric(10,2)`) {
 		t.Errorf("warnings: %q", logged.lines)
 	}
 }
 
 // A column that the table does not have yet gets the tagged type.
 func TestAutoMigrateAddsTaggedColumn(t *testing.T) {
-	db, table, _ := openExisting(t, existingColumn{"id", "BIGINT", 0},
-		existingColumn{"body", "VARCHAR", 100000}, existingColumn{"code", "VARCHAR", 256},
-		existingColumn{"day", "DATE", 0}, existingColumn{"name", "VARCHAR", 256})
+	db, table, _ := openExisting(t, existingColumn{name: "id", typeName: "BIGINT"},
+		existingColumn{name: "body", typeName: "VARCHAR", length: 100000}, existingColumn{name: "code", typeName: "VARCHAR", length: 256},
+		existingColumn{name: "day", typeName: "DATE"}, existingColumn{name: "name", typeName: "VARCHAR", length: 256})
 	if err := db.AutoMigrate(&migratedRow{}); err != nil {
 		t.Fatal(err)
 	}
 	want := `ALTER TABLE "migrated_rows" ADD "price" numeric(10,2) DEFAULT 0`
 	if len(table.ddl) != 1 || table.ddl[0] != want {
 		t.Errorf("sent %q, want %q", table.ddl, want)
+	}
+}
+
+type changedRow struct {
+	ID      int64   `gorm:"type:INTEGER;primaryKey;autoIncrement"`
+	Body    string  `gorm:"type:varchar(1000)"`
+	Price   float64 `gorm:"type:NUMERIC( 12 , 4 )"`
+	Weight  float64 `gorm:"type:double precision"`
+	Code    string  `gorm:"type:char(8);not null"`
+	Labels  string  `gorm:"type:SET(VARCHAR(50))"`
+	SavedAt string  `gorm:"type:timestamp with time zone"`
+}
+
+// AutoMigrate does not apply a later change of a tag, so it must say that the
+// column is not what the model says. A program could else write to a column that
+// is narrower than it believes.
+func TestAutoMigrateWarnsAboutChangedTags(t *testing.T) {
+	for name, tc := range map[string]struct {
+		columns []existingColumn
+		want    []string
+	}{
+		"different": {[]existingColumn{
+			{name: "id", typeName: "BIGINT"},
+			{name: "body", typeName: "VARCHAR", length: 100},
+			{name: "price", typeName: "NUMERIC", length: 10, scale: 2},
+			{name: "weight", typeName: "FLOAT"},
+			{name: "code", typeName: "CHAR", length: 8},
+			{name: "labels", typeName: "VARCHAR", length: 256},
+			{name: "saved_at", typeName: "VARCHAR", length: 256},
+		}, []string{
+			`"changed_rows"."id" is BIGINT, but the model says INTEGER AUTO_INCREMENT;`,
+			`"changed_rows"."body" is VARCHAR(100), but the model says varchar(1000);`,
+			`"changed_rows"."price" is NUMERIC(10,2), but the model says NUMERIC( 12 , 4 );`,
+			`"changed_rows"."weight" is FLOAT, but the model says double precision;`,
+			`"changed_rows"."code" is CHAR(8) without NOT NULL, but the model says char(8) NOT NULL;`,
+			`"changed_rows"."labels" is VARCHAR(256), but the model says SET(VARCHAR(50));`,
+			`"changed_rows"."saved_at" is VARCHAR(256), but the model says timestamp with time zone;`,
+		}},
+		"the same": {[]existingColumn{
+			{name: "id", typeName: "INTEGER"},
+			{name: "body", typeName: "VARCHAR", length: 1000},
+			{name: "price", typeName: "NUMERIC", length: 12, scale: 4},
+			{name: "weight", typeName: "DOUBLE"},
+			{name: "code", typeName: "CHAR", length: 8, notNull: true},
+			{name: "labels", typeName: "SET"},
+			{name: "saved_at", typeName: "TIMESTAMPTZ"},
+		}, nil},
+	} {
+		db, table, logged := openExisting(t, tc.columns...)
+		if err := db.AutoMigrate(&changedRow{}); err != nil || len(table.ddl) != 0 {
+			t.Errorf("%s: error %v, sent %q", name, err, table.ddl)
+		}
+		if len(logged.lines) != len(tc.want) {
+			t.Fatalf("%s: warnings %q, want %d", name, logged.lines, len(tc.want))
+		}
+		for i, want := range tc.want {
+			if !strings.Contains(logged.lines[i], want) {
+				t.Errorf("%s: warning %q, want %q", name, logged.lines[i], want)
+			}
+		}
 	}
 }

@@ -237,8 +237,32 @@ type Event struct {
 - GORM reads the words `bool`, `int`, `uint`, `float`, `string`, `time` and `bytes`, in upper or lower case, as **its own** type names. They are mapped with the table above: `type:STRING` gives `VARCHAR(256)`, `type:TIME` gives `DATETIME`, and `type:INT` on an `int64` field gives `BIGINT`. For CUBRID's `STRING`, use `size:1073741823`. For `INT`, write `type:INTEGER`. For `TIME`, use a Go type with GORM's `GormDBDataType` method.
 - A Go type that names its type only in GORM's `GormDataType` method, without a tag, becomes `VARCHAR(256)`. Add a tag to choose the type.
 - The driver cannot read every CUBRID type yet. See [the type list](../README.md#cubrid--go-results).
+- **A foreign key gets the type of the key that it refers to**, because CUBRID refuses two different types there. So you write the tag only at the key. A type tag at the foreign key itself has no effect. This also holds for the columns of a `many2many` table and for a polymorphic ID:
+
+  ```go
+  type Customer struct {
+      ID     string `gorm:"type:char(36);primaryKey"`
+      Orders []Order
+  }
+
+  type Order struct {
+      ID         int
+      CustomerID string // char(36)
+  }
+  ```
+
+  GORM must know the relation for this. Here only `Customer` names it, so pass both models to the same `AutoMigrate` call.
 
 cubrid-go v0.3.0 and earlier ignore the tag: the column became `VARCHAR(256)`, or the text of the `default` tag was sent as its type. See [Columns created without their type tag](#columns-created-without-their-type-tag).
+
+**Check your tags when you upgrade.** A tag that had no effect before now decides the type of a new table or column:
+
+| Tag | What happens now |
+|:----|:-----------------|
+| A type that CUBRID does not have, such as `text` or `bigint unsigned` | `CREATE TABLE` or `ADD COLUMN` fails with a syntax error. Use a CUBRID type, or remove the tag |
+| `DATE` on a `string` field | The field reads as `2026-01-02T00:00:00Z`, not as the text that you stored. Use `time.Time`, or `varchar(256)` to keep the text |
+| `JSON` | The driver does not decode this type yet: reading returns raw bytes without an error, and they may not be valid JSON. Use `varchar(n)` |
+| `BLOB`, `CLOB`, `SET`, `MULTISET`, `SEQUENCE` | Reading a value returns an error |
 
 ---
 
@@ -271,13 +295,15 @@ db.AutoMigrate(&User{}, &Product{}, &Order{})
 cubrid-go v0.3.0 and earlier ignored the `type:` tag, so a table from such a release can have a `VARCHAR(256)` column where the model says `varchar(100000)` or `numeric(10,2)`. After you upgrade:
 
 - New tables and new columns get the tagged type.
-- `AutoMigrate` leaves an existing column alone when its field has a `type:` tag. It sends no `ALTER TABLE` for it, so the stored data does not change. For a column that is still `VARCHAR(256)` while the tag says something else, it logs a warning on each run:
+- `AutoMigrate` leaves an existing column alone when its field has a `type:` tag, or is a foreign key to a field that has one. It sends no `ALTER TABLE` for it, so the stored data does not change. If the column is not what the model says, it logs a warning on each run:
 
   ```
-  cubrid: column "events"."report" is VARCHAR(256), but its type tag says varchar(100000); AutoMigrate does not change it
+  cubrid: column "events"."report" is VARCHAR(256), but the model says varchar(100000); AutoMigrate does not change it
   ```
 
 - The program works with the old column as before.
+
+**The same holds when you change a tag later.** After a change from `varchar(100)` to `varchar(1000)`, the column still holds 100 characters. The warning compares the type, the length, the precision and scale of a `NUMERIC`, and `NOT NULL`. It cannot compare every type, for example not the elements of a `SET`.
 
 To correct the column, change it yourself. The statement can fail or change stored values when a value does not fit the new type, for example the text `n/a` in a column that becomes `NUMERIC`. So back up the table and try the statement on a copy first:
 
@@ -286,6 +312,13 @@ ALTER TABLE events MODIFY COLUMN report VARCHAR(100000);
 ```
 
 If the column has `NOT NULL` or `DEFAULT`, write them again in the statement. To keep the old column instead, write `type:varchar(256)` in the tag.
+
+**Keys need more care.** If the old column is a primary key, a new table that refers to it fails: its foreign key gets the tagged type, such as `char(36)`, but the key is still `VARCHAR(256)`, and CUBRID refuses different types (error -921). `MODIFY COLUMN` may not help, because CUBRID can refuse to change a column that a foreign key uses (error -1045). Write the type that the column **has** in the tag of the key. The new foreign keys then get it too:
+
+| Tag of the key, table from v0.3.0 or earlier | The key column is | Write |
+|:-----|:-----|:-----|
+| `type:char(36);primaryKey` | `VARCHAR(256)` | `type:varchar(256);primaryKey` |
+| `type:INTEGER;primaryKey;autoIncrement` on an `int64` field | `BIGINT` | `type:BIGINT;primaryKey;autoIncrement` |
 
 ---
 
