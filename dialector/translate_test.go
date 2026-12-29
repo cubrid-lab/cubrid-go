@@ -42,13 +42,16 @@ func TestTranslateConstraintErrors(t *testing.T) {
 			"plain": original, "wrapped": fmt.Errorf("save: %w", original), "joined": errors.Join(io.EOF, original),
 		} {
 			got := translate(t, err)
-			var driverErr *cubrid.IntegrityError
-			if !errors.Is(got, want) || !errors.Is(got, original) || !errors.As(got, &driverErr) || driverErr.Code != code {
-				t.Errorf("%d, %s: %v", code, name, got)
-			}
 			// GORM translates the error of an association save once more when it
 			// reaches the outer statement.
-			if again := translate(t, got); again.Error() != got.Error() {
+			again := translate(t, got)
+			for _, translated := range []error{got, again} {
+				var driverErr *cubrid.IntegrityError
+				if !errors.Is(translated, want) || !errors.Is(translated, original) || !errors.As(translated, &driverErr) || driverErr.Code != code {
+					t.Errorf("%d, %s: %v", code, name, translated)
+				}
+			}
+			if again.Error() != got.Error() {
 				t.Errorf("%d, %s: translated twice: %v", code, name, again)
 			}
 		}
