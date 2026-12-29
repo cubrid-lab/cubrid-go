@@ -266,7 +266,7 @@ Measure under production-like load and adjust from there. If requests begin queu
 | Connection health check (Ping) | ✅ | Via `GET_DB_VERSION` (`driver.Pinger`) |
 | LOB (BLOB/CLOB) | ❌ | Content is not read yet: reading a value returns an error ([#115](https://github.com/cubrid-lab/cubrid-go/issues/115)) |
 | Timezone-aware types | ✅ | `TIMESTAMPTZ`, `TIMESTAMPLTZ`, `DATETIMETZ`, `DATETIMELTZ` read as `time.Time` |
-| ON CONFLICT / UPSERT | ❌ | Use raw SQL workaround |
+| ON CONFLICT / UPSERT | ✅ | GORM: sent as `ON DUPLICATE KEY UPDATE` ([rules](docs/GORM.md#upserts)). SQL: write `ON DUPLICATE KEY UPDATE` |
 
 ## Type Mapping
 

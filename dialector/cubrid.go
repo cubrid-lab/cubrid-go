@@ -58,9 +58,21 @@ func (d *Dialector) Initialize(db *gorm.DB) error {
 	}
 
 	// Register callbacks shared with MySQL-like databases.
-	callbacks.RegisterDefaultCallbacks(db, &callbacks.Config{
+	config := &callbacks.Config{
 		LastInsertIDReversed: false,
-	})
+		UpdateClauses:        updateClauses,
+		DeleteClauses:        deleteClauses,
+	}
+	callbacks.RegisterDefaultCallbacks(db, config)
+	if err := registerLimitChecks(db); err != nil {
+		return fmt.Errorf("cubrid: register limit checks: %w", err)
+	}
+	if err := registerLinkedRows(db); err != nil {
+		return fmt.Errorf("cubrid: register linked row callbacks: %w", err)
+	}
+	if err := db.Callback().Create().Replace("gorm:create", createRowByRow(callbacks.Create(config))); err != nil {
+		return fmt.Errorf("cubrid: register create callback: %w", err)
+	}
 
 	for k, v := range d.ClauseBuilders() {
 		db.ClauseBuilders[k] = v
@@ -72,9 +84,7 @@ func (d *Dialector) Initialize(db *gorm.DB) error {
 // ClauseBuilders returns CUBRID-specific clause builders.
 func (d *Dialector) ClauseBuilders() map[string]clause.ClauseBuilder {
 	return map[string]clause.ClauseBuilder{
-		"ON CONFLICT": func(c clause.Clause, builder clause.Builder) {
-			// CUBRID does not support ON CONFLICT; silently ignore.
-		},
+		"ON CONFLICT": buildOnConflictClause,
 		"INSERT": func(c clause.Clause, builder clause.Builder) {
 			c.Build(builder)
 		},
