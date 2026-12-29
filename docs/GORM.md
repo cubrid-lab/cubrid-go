@@ -250,6 +250,7 @@ db.AutoMigrate(&User{}, &Product{}, &Order{})
 - Creates tables if they don't exist
 - Adds missing columns
 - Creates indexes defined in struct tags
+- Adds foreign keys that are missing. A second run with the same model does not send them again
 
 **What AutoMigrate does NOT do:**
 - Delete columns
@@ -494,7 +495,11 @@ The dialector renders the `LIMIT`, `FOR`, `ON CONFLICT` and `INSERT` clauses its
 
 ## Schema Inspection
 
-The CUBRID GORM migrator provides schema introspection methods:
+The CUBRID GORM migrator provides schema introspection methods. They read CUBRID's catalog views, and compare names without regard to upper and lower case, as CUBRID does.
+
+**Owners.** Since CUBRID 11.2, two users can have tables of the same name. A name without an owner then means a table of the user that is connected. For a table of another user, write the owner in front: `HasTable("app.items")`, `db.Table("app.items")`, or a model whose `TableName` returns `app.items`. Before 11.2, a name belongs to one table, so the lookups ignore the owner.
+
+**Failed lookups.** These methods return only `true` or `false`. If the query fails, for example because the connection is lost, they return `false` and log an error that starts with `cubrid: HasTable failed` (or the name of the other method). `AutoMigrate` then tries to create an object that may be there already. The server refuses that, and `AutoMigrate` returns the error.
 
 ### HasTable
 
@@ -511,7 +516,7 @@ if migrator.HasTable("products") {
 }
 ```
 
-> **Implementation**: Queries `db_class` where `class_name = ? AND is_system_class = 'NO'`
+> **Implementation**: Queries `db_class`. A view counts as a table here
 
 ### HasColumn
 
@@ -521,7 +526,9 @@ if migrator.HasColumn(&User{}, "email") {
 }
 ```
 
-> **Implementation**: Queries `db_attribute` where `class_name = ? AND attr_name = ?`
+The name of the field in the model, such as `"Email"`, works too.
+
+> **Implementation**: Queries `db_attribute`
 
 ### HasIndex
 
@@ -531,7 +538,19 @@ if migrator.HasIndex(&User{}, "idx_users_email") {
 }
 ```
 
-> **Implementation**: Queries `db_index` where `class_name = ? AND index_name = ?`
+> **Implementation**: Queries `db_index`
+
+### HasConstraint
+
+```go
+if migrator.HasConstraint(&Order{}, "fk_orders_user") {
+    fmt.Println("foreign key exists")
+}
+```
+
+It finds foreign keys and unique constraints. A `check:` constraint is never found: CUBRID accepts it, but does not store it.
+
+> **Implementation**: Queries `db_index`, where CUBRID keeps an index with the name of the constraint
 
 ### CurrentDatabase
 
