@@ -3,10 +3,12 @@
 package dialector
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
+	cubrid "github.com/cubrid-lab/cubrid-go"
 	"gorm.io/gorm"
 )
 
@@ -39,18 +41,39 @@ func liveColumns(t *testing.T, db *gorm.DB, model interface{}) string {
 	return strings.Join(got, ", ")
 }
 
+// dropLiveTables drops the tables of models after the test, in this order, with
+// plain DDL. A model is an instance or the name of a table.
+func dropLiveTables(t *testing.T, db *gorm.DB, models ...interface{}) {
+	t.Helper()
+	var tables []string
+	for _, model := range models {
+		if name, ok := model.(string); ok {
+			tables = append(tables, name)
+			continue
+		}
+		stmt := &gorm.Statement{DB: db}
+		if err := stmt.Parse(model); err != nil {
+			t.Fatal(err)
+		}
+		tables = append(tables, stmt.Table)
+	}
+	t.Cleanup(func() {
+		for _, table := range tables {
+			if err := db.Exec("DROP TABLE IF EXISTS " + table).Error; err != nil {
+				t.Errorf("DROP TABLE %s: %v", table, err)
+			}
+		}
+	})
+}
+
 // AutoMigrate creates the columns that the type tags ask for, their values come
 // back unchanged, and a second run accepts the table.
 func TestTypeTagIntegration(t *testing.T) {
 	db := openLive(t)
+	dropLiveTables(t, db, &liveTagged{})
 	if err := db.AutoMigrate(&liveTagged{}); err != nil {
 		t.Fatalf("AutoMigrate: %v", err)
 	}
-	t.Cleanup(func() {
-		if err := db.Migrator().DropTable(&liveTagged{}); err != nil {
-			t.Error(err)
-		}
-	})
 	want := "id INTEGER, body VARCHAR(100000), price NUMERIC(10,2), weight DOUBLE, photo BIT VARYING"
 	if got := liveColumns(t, db, &liveTagged{}); got != want {
 		t.Errorf("columns\n got %s\nwant %s", got, want)
@@ -109,4 +132,93 @@ func TestAutoMigrateKeepsMistypedColumnIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("changed by hand", "id BIGINT, body VARCHAR(1000)")
+}
+
+type liveKeyOwner struct {
+	ID     string `gorm:"type:char(36);primaryKey"`
+	Items  []liveKeyItem
+	Labels []liveKeyLabel `gorm:"many2many:live_key_owner_labels"`
+}
+
+type liveKeyItem struct {
+	ID             int
+	LiveKeyOwnerID string
+	Parent         *liveKeyItem
+	ParentID       *int
+}
+
+type liveKeyLabel struct {
+	ID   int64 `gorm:"type:INTEGER;primaryKey;autoIncrement"`
+	Name string
+}
+
+// CUBRID accepts the foreign keys to keys with a type tag, and enforces them.
+func TestForeignKeyToTaggedKeyIntegration(t *testing.T) {
+	db := openLive(t)
+	stmt := &gorm.Statement{DB: db}
+	if err := stmt.Parse(&liveKeyOwner{}); err != nil {
+		t.Fatal(err)
+	}
+	labels := stmt.Schema.Relationships.Relations["Labels"].JoinTable.Table
+	dropLiveTables(t, db, labels, &liveKeyItem{}, &liveKeyLabel{}, &liveKeyOwner{})
+	if err := db.AutoMigrate(&liveKeyOwner{}, &liveKeyItem{}, &liveKeyLabel{}); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+	if got, want := liveColumns(t, db, &liveKeyItem{}), "id BIGINT, live_key_owner_id CHAR, parent_id BIGINT"; got != want {
+		t.Errorf("columns %s, want %s", got, want)
+	}
+
+	id := "00000000-0000-4000-8000-000000000001"
+	owner := liveKeyOwner{ID: id, Items: []liveKeyItem{{}}, Labels: []liveKeyLabel{{Name: "a"}}}
+	if err := db.Create(&owner).Error; err != nil {
+		t.Fatal(err)
+	}
+	var read liveKeyOwner
+	if err := db.Preload("Items").Preload("Labels").First(&read, "id = ?", id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(read.Items) != 1 || read.Items[0].LiveKeyOwnerID != id || len(read.Labels) != 1 || read.Labels[0] != owner.Labels[0] {
+		t.Errorf("read %+v, want %+v", read, owner)
+	}
+	var violation *cubrid.IntegrityError
+	err := db.Create(&liveKeyItem{LiveKeyOwnerID: "00000000-0000-4000-8000-000000000002"}).Error
+	if !errors.As(err, &violation) {
+		t.Errorf("an item of a missing owner: %v, want an IntegrityError", err)
+	}
+}
+
+type liveOldOwner struct {
+	ID string `gorm:"type:char(36);primaryKey"`
+}
+
+type liveOldItem struct {
+	ID             int
+	LiveOldOwnerID string
+	LiveOldOwner   liveOldOwner
+}
+
+type liveKeptOwner struct {
+	ID string `gorm:"type:varchar(256);primaryKey"`
+}
+
+type liveKeptItem struct {
+	ID              int
+	LiveKeptOwnerID string
+	LiveKeptOwner   liveKeptOwner
+}
+
+// Earlier releases created a tagged key as VARCHAR(256). A new table cannot
+// refer to it with the tagged type. As the guide says, the old type in the tag
+// of the key is the way out.
+func TestNewForeignKeyToOldKeyIntegration(t *testing.T) {
+	db := openLive(t)
+	createLiveTable(t, db, &liveOldOwner{}, "id VARCHAR(256) PRIMARY KEY")
+	createLiveTable(t, db, &liveKeptOwner{}, "id VARCHAR(256) PRIMARY KEY")
+	dropLiveTables(t, db, &liveOldItem{}, &liveKeptItem{})
+	if err := db.AutoMigrate(&liveOldItem{}); err == nil {
+		t.Error("a CHAR(36) foreign key to a VARCHAR(256) key returned no error")
+	}
+	if err := db.AutoMigrate(&liveKeptItem{}); err != nil {
+		t.Errorf("with the old type in the tag: %v", err)
+	}
 }

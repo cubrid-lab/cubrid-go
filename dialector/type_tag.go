@@ -2,27 +2,94 @@ package dialector
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/schema"
 )
 
-// taggedType returns the SQL type that the `type` tag of the field asks for, or
-// "" if it names none. GORM reads the words bool, int, uint, float, string, time
-// and bytes, in any case, as its own type names, not as SQL types; DataTypeOf
-// maps those.
+// taggedType returns the SQL type that a `type` tag asks for: the tag of the
+// field or, for a foreign key, that of the key it refers to. It is "" if no tag
+// names a type.
 func taggedType(field *schema.Field) string {
+	sqlType := tagOrKeyType(field, nil)
+	if sqlType != "" && field.AutoIncrement && !strings.Contains(strings.ToUpper(sqlType), "AUTO_INCREMENT") {
+		sqlType += " AUTO_INCREMENT"
+	}
+	return sqlType
+}
+
+// tagOrKeyType looks up the keys that field refers to, because CUBRID refuses a
+// foreign key with another type than its key. GORM copies the type to the
+// foreign key, but not in every case: not when the tag has AUTO_INCREMENT, and
+// not always when the key is a foreign key itself. seen holds the fields that
+// were looked at on the way here.
+func tagOrKeyType(field *schema.Field, seen []*schema.Field) string {
+	for _, earlier := range seen {
+		if earlier == field {
+			return ownTagType(field)
+		}
+	}
+	keys := referredKeys(field)
+	for _, key := range keys {
+		if sqlType := tagOrKeyType(key, append(seen, field)); sqlType != "" {
+			return keyOnly.ReplaceAllString(sqlType, "")
+		}
+	}
+	if len(keys) > 0 {
+		return ""
+	}
+	return ownTagType(field)
+}
+
+// keyOnly matches what a type tag can say about a key, but not about the
+// foreign keys that refer to it.
+var keyOnly = regexp.MustCompile(`(?i)\s+(AUTO_INCREMENT(\s*\([^)]*\))?|PRIMARY\s+KEY)`)
+
+// referredKeys returns the keys that field refers to as a foreign key, in a
+// fixed order. GORM does not note a polymorphic relation at the foreign key;
+// there, ownTagType finds the type that GORM copied.
+func referredKeys(field *schema.Field) []*schema.Field {
+	if field.Schema == nil {
+		return nil
+	}
+	relationships := &field.Schema.Relationships
+	relationships.Mux.RLock()
+	defer relationships.Mux.RUnlock()
+	names := make([]string, 0, len(relationships.Relations))
+	for name := range relationships.Relations {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var keys []*schema.Field
+	for _, name := range names {
+		rel := relationships.Relations[name]
+		for _, ref := range rel.References {
+			// The relations of a join table that the application brings still
+			// name the fields of the one that GORM made.
+			foreign := ref.ForeignKey == field ||
+				rel.Schema == field.Schema && !ref.OwnPrimaryKey && ref.ForeignKey.DBName == field.DBName
+			if foreign && ref.PrimaryKey != nil && ref.PrimaryKey != field {
+				keys = append(keys, ref.PrimaryKey)
+			}
+		}
+	}
+	return keys
+}
+
+// ownTagType returns the type tag of the field, or the one that GORM copied to
+// it, or "". GORM reads the words bool, int, uint, float, string, time and
+// bytes, in any case, as its own type names, not as SQL types; DataTypeOf maps
+// those. The name that a Go type gives itself in GormDataType is no tag either.
+func ownTagType(field *schema.Field) string {
 	switch field.DataType {
 	case schema.Bool, schema.Int, schema.Uint, schema.Float, schema.String, schema.Time, schema.Bytes:
 		return ""
 	}
 	sqlType := string(field.DataType)
-	if sqlType == "" || sqlType != field.TagSettings["TYPE"] {
+	if sqlType != field.TagSettings["TYPE"] && field.DataType == field.GORMDataType {
 		return ""
-	}
-	if field.AutoIncrement && !strings.Contains(strings.ToUpper(sqlType), "AUTO_INCREMENT") {
-		sqlType += " AUTO_INCREMENT"
 	}
 	return sqlType
 }
