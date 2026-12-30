@@ -52,6 +52,13 @@ func executeReplyWithColumnInfo() []byte {
 	return w.toBytes()
 }
 
+// isSeveralStatementsError reports whether err is the refusal of a text with
+// several statements.
+func isSeveralStatementsError(err error) bool {
+	var refused *ProgrammingError
+	return errors.As(err, &refused) && refused.Message == severalStatementsMessage
+}
+
 // Without reading the block, the rest of the reply is decoded from the wrong
 // offset and the query returns no rows and no error.
 func TestParseExecuteReadsColumnInfoBlock(t *testing.T) {
@@ -140,7 +147,7 @@ func TestSeveralStatementsAreRefused(t *testing.T) {
 		for _, query := range severalStatements {
 			err := run(c, query)
 			var refused *ProgrammingError
-			if !errors.Is(err, errSeveralStatements) || !errors.As(err, &refused) || errors.Is(err, driver.ErrBadConn) {
+			if !isSeveralStatementsError(err) || !errors.As(err, &refused) || errors.Is(err, driver.ErrBadConn) {
 				t.Errorf("%s, %q: error %v, want a refusal", path, query, err)
 			}
 		}
@@ -157,7 +164,7 @@ func TestSeveralStatementsAreRefused(t *testing.T) {
 		for i, query := range oneStatement {
 			// The server of the test takes each ? for a placeholder, so a wrong
 			// count of arguments is expected here.
-			if err := run(c, query); errors.Is(err, errSeveralStatements) {
+			if err := run(c, query); isSeveralStatementsError(err) {
 				t.Errorf("%s, %q: refused", path, query)
 			}
 			if n := count(s.log, "PREPARE"); n != i+1 {
@@ -173,7 +180,7 @@ func TestSeveralStatementsAreRefused(t *testing.T) {
 		c := startInsert(t, s, true)
 		// The server of the test knows no other SELECT than those of the driver,
 		// so some of the texts fail there.
-		if _, err := c.ExecContext(ctx, query, nil); errors.Is(err, errSeveralStatements) {
+		if _, err := c.ExecContext(ctx, query, nil); isSeveralStatementsError(err) {
 			t.Errorf("Exec(%q): refused", query)
 		}
 		if log := s.stop(c); len(log) == 0 || log[0] == "PREPARE" {
@@ -195,16 +202,16 @@ func TestSeveralStatementsThroughDatabaseSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = tx.Exec(query, 1)
-	if !errors.Is(err, errSeveralStatements) {
+	if !isSeveralStatementsError(err) {
 		t.Errorf("Exec: %v", err)
 	}
 	if err != nil && !strings.Contains(err.Error(), "nothing was executed") {
 		t.Errorf("the error does not say that nothing ran: %v", err)
 	}
-	if err := tx.QueryRow(query, 1).Scan(new(int)); !errors.Is(err, errSeveralStatements) {
+	if err := tx.QueryRow(query, 1).Scan(new(int)); !isSeveralStatementsError(err) {
 		t.Errorf("QueryRow: %v", err)
 	}
-	if _, err := tx.Prepare(query); !errors.Is(err, errSeveralStatements) {
+	if _, err := tx.Prepare(query); !isSeveralStatementsError(err) {
 		t.Errorf("Prepare: %v", err)
 	}
 	if _, err := tx.Exec("INSERT INTO t (v) VALUES (?);", 1); err != nil {
@@ -235,14 +242,14 @@ func TestSeveralStatementsIntegration(t *testing.T) {
 	}
 
 	both := insert + "(?); " + insert + "(2)"
-	if _, err := db.Exec(both, 1); !errors.Is(err, errSeveralStatements) {
+	if _, err := db.Exec(both, 1); !isSeveralStatementsError(err) {
 		t.Errorf("Exec with an argument: %v", err)
 	}
-	if err := db.QueryRow("SELECT ?; "+insert+"(2)", 1).Scan(new(int)); !errors.Is(err, errSeveralStatements) {
+	if err := db.QueryRow("SELECT ?; "+insert+"(2)", 1).Scan(new(int)); !isSeveralStatementsError(err) {
 		t.Errorf("Query with an argument: %v", err)
 	}
 	for _, query := range []string{both, insert + "(1); " + insert + "(2)"} {
-		if st, err := db.Prepare(query); !errors.Is(err, errSeveralStatements) {
+		if st, err := db.Prepare(query); !isSeveralStatementsError(err) {
 			t.Errorf("Prepare(%q): %v", query, err)
 			if err == nil {
 				_ = st.Close()
@@ -280,7 +287,7 @@ func TestSeveralStatementsIntegration(t *testing.T) {
 	// The server may not know PL/CSQL or refuse it, but the driver must not.
 	name := newLiveTableName(t, "proc")
 	st, err := db.Prepare("CREATE OR REPLACE PROCEDURE " + name + " AS BEGIN " + insert + "(1); " + insert + "(2); END;")
-	if errors.Is(err, errSeveralStatements) {
+	if isSeveralStatementsError(err) {
 		t.Errorf("a procedure is refused: %v", err)
 	} else if err != nil {
 		t.Logf("PREPARE of a procedure: %v", err)
@@ -312,5 +319,18 @@ func TestIntegrationSeveralStatementsReturnFirstResult(t *testing.T) {
 	}
 	if len(got) != 1 || got[0] != 42 {
 		t.Errorf("got %v, want [42]", got)
+	}
+}
+
+// The fields of the error are exported. A caller that changes them must not
+// change the error of the next caller.
+func TestSeveralStatementsErrorIsNotShared(t *testing.T) {
+	var refused *ProgrammingError
+	if !errors.As(severalStatementsError(), &refused) {
+		t.Fatal("not a *ProgrammingError")
+	}
+	refused.Message = "changed by a caller"
+	if err := severalStatementsError(); !isSeveralStatementsError(err) {
+		t.Errorf("the next refusal is %v", err)
 	}
 }

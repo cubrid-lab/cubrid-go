@@ -429,7 +429,7 @@ func TestIntegrationQueryTextIsCommitted(t *testing.T) {
 	})
 
 	t.Run("prepared", func(t *testing.T) {
-		if _, err := setup(t).PrepareContext(ctx, selectMany+"; "+insert); !errors.Is(err, errSeveralStatements) {
+		if _, err := setup(t).PrepareContext(ctx, selectMany+"; "+insert); !isSeveralStatementsError(err) {
 			t.Errorf("Prepare: %v, want a refusal", err)
 		}
 		if n := stored(t); n != 0 {

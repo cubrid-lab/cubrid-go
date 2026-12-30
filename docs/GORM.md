@@ -612,7 +612,7 @@ db.Raw("SELECT * FROM users WHERE age > ?", 25).Scan(&users)
 db.Exec("UPDATE products SET price = price * 1.1 WHERE category = ?", "electronics")
 ```
 
-Give each call one statement. With arguments, or with `PrepareStmt: true`, a text with several statements returns an error and nothing runs; see [Several statements with arguments](API_REFERENCE.md#several-statements-with-arguments).
+Give each call one statement. With arguments, or with `PrepareStmt: true`, a text with several statements returns an error and nothing runs; see [Several statements with arguments](API_REFERENCE.md#several-statements-with-arguments). One form panics instead: with `PrepareStmt: true`, GORM drops the error of a failed prepare in `db.Raw(...).Row()` and returns an empty row, so its `Scan` panics. `Rows()` and `Scan(&dest)` return the error.
 
 ### Aggregations
 

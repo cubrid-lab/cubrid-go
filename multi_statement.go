@@ -2,16 +2,20 @@ package cubrid
 
 import "strings"
 
-// errSeveralStatements refuses a text that would lose work if it were prepared.
+// severalStatementsError refuses a text that would lose work if it were prepared.
 //
 // PREPARE compiles only the first statement of a text, and EXECUTE runs only
 // that one. The replies cannot be used to notice it: the reply to PREPARE does
 // not say how many statements the text holds, and the reply to EXECUTE comes
 // when the first one has already run. So the driver reads the text itself,
-// before it sends anything.
-var errSeveralStatements = &ProgrammingError{CubridError{Code: -1,
-	Message: "the text holds more than one statement, and nothing was executed: with arguments, or in a prepared " +
-		"statement, CUBRID would run only the first one; run each statement in a call of its own"}}
+// before it sends anything. Each call makes a new error, because its fields are
+// exported and a caller may change them.
+func severalStatementsError() error {
+	return &ProgrammingError{CubridError{Code: -1, Message: severalStatementsMessage}}
+}
+
+const severalStatementsMessage = "the text holds more than one statement, and nothing was executed: with arguments, or in a prepared " +
+	"statement, CUBRID would run only the first one; run each statement in a call of its own"
 
 // holdsSeveralStatements reports whether sql certainly holds more than one
 // statement. If the driver cannot tell, the answer is false and the server gets

@@ -275,7 +275,7 @@ db.Query("SELECT * FROM t WHERE a = ? AND b = ? AND c = ?", val1, val2, val3)
 
 **Error**: `cubrid: [-1] the text holds more than one statement, and nothing was executed: ...`
 
-With arguments, or in a prepared statement, CUBRID runs only the first statement of a text. The driver returns this error instead of dropping the others. GORM with `PrepareStmt: true` prepares every text, so it reports the error without arguments too.
+With arguments, or in a prepared statement, CUBRID runs only the first statement of a text. The driver returns this error instead of dropping the others. GORM with `PrepareStmt: true` prepares every text, so it reports the error without arguments too. The exception is `db.Raw(...).Row()`, which panics; see [Raw SQL](GORM.md#raw-sql).
 
 ```go
 // WRONG
