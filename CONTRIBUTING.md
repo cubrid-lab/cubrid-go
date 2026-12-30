@@ -326,8 +326,10 @@ read the saved labels before clearing the triage status. Priority does not
 override blocked prerequisites or required final-head CI.
 
 A human contributor may propose or implement unclaimed work without a
-mandatory AI reviewer or pre-approval. Maintainer-operated autonomous agents
-need specific authorization and an actual issue assignee for reserved work.
+mandatory AI reviewer or pre-approval. Autonomous agents require specific authorization and an actual issue assignee
+for non-reserved work. `good first issue` is exclusively for human-led contributors
+(including human-directed AI assistance). Autonomous agents must never claim, comment on, edit, assign, relabel, close,
+implement, submit PRs for, or otherwise take over or bypass these issues, even with specific maintainer authorization. No exceptions.
 Check PR ownership and coordinate before changing the same behavior.
 
 For request cancellation, prepared handles, reconnection or transaction
@@ -336,6 +338,25 @@ tests. `make test` is an offline/short check; only the CUBRID-backed
 `make integration` or the corresponding actual CI lane proves a real broker
 round trip. `make lint` skips optional golangci-lint when absent: report
 `go vet` success separately instead of claiming every optional linter ran.
+
+### Bounded autonomous participation
+
+Externally or maintainer-operated autonomous agents may participate in a
+limited opt-in pilot only with issue-specific maintainer authorization, an
+accountable human operator, a recorded GitHub assignment, scope and stop
+conditions. The usual unclaimed-issue path remains open to human-led
+contributors without prior permission or mandatory AI tooling. Coordinate
+with owners and open PRs; keep newcomer issues outside the pilot.
+
+Choose a non-reserved documentation or focused offline regression task.
+Report actual checks, results, skips and residual risk; follow existing Go
+format/vet/test, fuzz and live CUBRID validation as applicable. An offline
+test does not establish live behavior. Protect database/sql, CAS, TLS,
+transactions and retry semantics. No API, workflow privilege, merge or
+release authority follows from pilot participation. Review actual outcomes
+before expanding the pilot. Disclose material agent involvement and scope
+of human verification in the PR; no specific AI tool or reviewer is required.
+See [AGENTS.md](AGENTS.md#bounded-autonomous-contribution-pilot).
 
 ## Reporting Issues
 
