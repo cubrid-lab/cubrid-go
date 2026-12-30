@@ -8,6 +8,11 @@
 
 -
 
+## Agent involvement (if material)
+
+- Agent role and scope of human verification:
+- For an authorized autonomous task, local issue and accountable operator:
+
 ## Type of Change
 
 <!-- Check the relevant option -->
