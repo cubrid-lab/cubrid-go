@@ -289,12 +289,9 @@ says that the statements ran, and the connection is discarded.
   another statement on the same `sql.Conn` fails. If you start a transaction
   there, the work becomes a part of it.
 
-This is about a query without arguments. In a prepared statement, or with
-arguments, CUBRID runs only the first statement of the text. There is one
-exception: if you run a prepared query without arguments again while its earlier
-rows are not yet read to the end or closed, the driver sends the whole text for
-the new rows. Its later statements then run too, and are committed as described
-above.
+This is about a query without arguments. With arguments, and in `Prepare`, the
+driver refuses such a text; see
+[Several statements with arguments](#several-statements-with-arguments).
 
 ### db.Exec
 
@@ -855,7 +852,28 @@ With autocommit on, `Exec` of a text such as `INSERT INTO t VALUES (1); SELECT 1
 
 This `COMMIT` ends other rows that are still open on the same `sql.Conn`: reading more of them than the driver has already received fails with error -1012. An `Exec` of a single statement does the same with autocommit on. Read or close the rows first, or use a transaction.
 
-All of this is about `Exec` without arguments. With arguments, and in a prepared statement, CUBRID runs only the **first** statement of the text, and `Exec` returns no error for the others: `db.Exec("INSERT INTO t VALUES (?); INSERT INTO t VALUES (2)", 1)` inserts one row. Send one statement per call there. (One exception: if rows of the same prepared statement are still open, an execution without arguments runs the whole text.)
+All of this is about `Exec` without arguments.
+
+### Several statements with arguments
+
+`Exec`, `Query` and `QueryRow` with arguments, and `Prepare` with or without them, take a text with **one** statement. If the text holds more, they return a `*cubrid.ProgrammingError` before anything is sent to the server:
+
+```go
+_, err := db.Exec("INSERT INTO t VALUES (?); INSERT INTO t VALUES (2)", 1)
+// cubrid: [-1] the text holds more than one statement, and nothing was executed: ...
+```
+
+CUBRID would run only the first statement there and report no error for the others. Run each statement in a call of its own, in a `*sql.Tx` if they belong together. In a transaction, the refusal changes nothing: the transaction stays open and usable.
+
+cubrid-go v0.3.0 and earlier wrote the arguments into the text and ran all of it. When you upgrade a program that relies on that, split the text.
+
+One statement may end with semicolons, and they may be followed by white space and comments. A semicolon in a string, a quoted name or a comment does not count.
+
+The driver refuses a text only if it is sure. In these cases it cannot tell, or does not try to. It sends the text, and CUBRID does not run a second statement (except when a prepared statement without arguments runs again while its earlier rows are open; then the whole text runs):
+
+- The text starts with `CREATE [OR REPLACE]` and `PROCEDURE`, `FUNCTION`, `TRIGGER` or `PACKAGE`, or with `BEGIN` or `DECLARE`. Such a statement can hold semicolons of its own.
+- The text has a backslash directly before a quote, as in `'C:\'`, and a second statement is there only for one of the two ways to read the backslash. Which one the session uses depends on the parameter `no_backslash_escapes`, and for `\"` between double quotes also on `ansi_quotes`. Pass such a string as an argument.
+- What follows the semicolon does not start with a letter from A to Z or a parenthesis.
 
 ### RowsAffected
 

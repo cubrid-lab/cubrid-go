@@ -434,8 +434,13 @@ func (c *conn) execBoundLocked(ctx context.Context, query string, args []driver.
 // sendPrepareLocked sends PREPARE (FC=2) for query and returns the new
 // handle's details. The handle belongs to the session current when the call
 // returns, c.generation. PREPARE only compiles the statement; nothing is
-// executed. The caller holds c.mu.
+// executed. A text with several statements is refused before anything is sent,
+// because EXECUTE would run only the first; see errSeveralStatements. The
+// caller holds c.mu.
 func (c *conn) sendPrepareLocked(query string) (*PrepareResult, error) {
+	if holdsSeveralStatements(query) {
+		return nil, errSeveralStatements
+	}
 	req := WritePrepare(query, c.autoCommit, c.casInfo)
 	resp, err := c.sendAndRecv(req)
 	if err != nil {

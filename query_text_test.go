@@ -428,29 +428,12 @@ func TestIntegrationQueryTextIsCommitted(t *testing.T) {
 		}
 	})
 
-	t.Run("prepared, with its rows open", func(t *testing.T) {
-		stmt, err := setup(t).PrepareContext(ctx, selectMany+"; "+insert)
-		if err != nil {
-			t.Fatal(err)
+	t.Run("prepared", func(t *testing.T) {
+		if _, err := setup(t).PrepareContext(ctx, selectMany+"; "+insert); !errors.Is(err, errSeveralStatements) {
+			t.Errorf("Prepare: %v, want a refusal", err)
 		}
-		defer func() { _ = stmt.Close() }()
-		first, err := stmt.Query()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = first.Close() }()
-		second, err := stmt.Query()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = second.Close() }()
-		read(t, second, 5, 5)
-		read(t, first, 9999, 3000)
-		_ = stmt.Close()
-		// The prepared handle runs only the first statement of the text; the
-		// second query has a handle of its own and runs both.
-		if n := stored(t); n != 1 {
-			t.Errorf("another session sees %d rows, want 1", n)
+		if n := stored(t); n != 0 {
+			t.Errorf("another session sees %d rows, want 0", n)
 		}
 	})
 

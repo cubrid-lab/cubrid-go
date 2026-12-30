@@ -332,14 +332,15 @@ func TestAutocommittedTextIntegration(t *testing.T) {
 		"INSERT INTO " + plain + " SELECT 1; SELECT 1",
 	} {
 		for name, run := range liveInsertPaths {
+			if name == "autocommit, prepared" {
+				continue // refused, see TestSeveralStatementsIntegration
+			}
 			db := openIntegrationDB(t)
 			db.SetMaxOpenConns(1)
 			if _, err := run(t, db, text); err != nil {
 				t.Fatalf("%s: %s: %v", name, text, err)
 			}
-			if name != "autocommit, prepared" || !strings.HasPrefix(text, "SELECT") {
-				rows++ // PREPARE takes only the first statement of the text
-			}
+			rows++
 			if n := countRows(t, other, plain); n != rows {
 				t.Fatalf("%s: %s: %d rows seen by another session, want %d", name, text, n, rows)
 			}
@@ -349,14 +350,6 @@ func TestAutocommittedTextIntegration(t *testing.T) {
 				t.Errorf("%s: %s: %d rows after the connection closed, want %d", name, text, n, rows)
 			}
 		}
-	}
-
-	// With arguments only the first statement runs.
-	if _, err := other.Exec("INSERT INTO "+plain+" VALUES (?); INSERT INTO "+plain+" VALUES (2)", 1); err != nil {
-		t.Fatal(err)
-	}
-	if rows++; countRows(t, other, plain) != rows {
-		t.Errorf("with arguments: %d rows, want %d", countRows(t, other, plain), rows)
 	}
 
 	// A transaction of the caller stays open.

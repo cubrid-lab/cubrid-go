@@ -278,7 +278,9 @@ func TestCallInCommittedBatch(t *testing.T) {
 	})
 	query := func(c *conn) (driver.Rows, error) { return c.QueryContext(context.Background(), batch, nil) }
 	prepared := func(c *conn) (driver.Rows, error) {
-		st, err := c.Prepare(batch)
+		// Prepare refuses batch. It lets this text through, because the session
+		// may read the backslash as an escape and the text as one statement.
+		st, err := c.Prepare(`CALL p('a\'); INSERT INTO t VALUES (1) -- ')`)
 		if err != nil {
 			return nil, err
 		}
