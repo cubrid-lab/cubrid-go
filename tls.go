@@ -53,13 +53,7 @@ func (c *conn) brokerRejection(code int) error {
 // be ignored: the caller asked for TLS in some form, and ignoring that would
 // send the password in plain text. Errors contain no option value and no
 // unknown name, as for the other options.
-func (cfg *config) parseTLSOptions(rawQuery string) error {
-	q, err := url.ParseQuery(rawQuery)
-	if err != nil && (strings.Contains(strings.ToLower(rawQuery), "tls") || strings.Contains(strings.ToLower(rawQuery), "ssl")) {
-		// ParseQuery leaves out the pairs it cannot parse, for example all of
-		// "timeout=5s;tls=true".
-		return errors.New("cubrid: invalid DSN: malformed options; separate them with & and percent-encode special characters")
-	}
+func (cfg *config) parseTLSOptions(q url.Values) error {
 	for key, values := range q {
 		name := strings.ToLower(key)
 		if strings.HasPrefix(name, "ssl") || name == "usessl" {
