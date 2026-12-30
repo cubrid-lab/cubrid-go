@@ -88,8 +88,8 @@ authorizes a specific non-reserved issue and scope, identifies the accountable
 human operator, and records the actual implementer in GitHub Assignees.
 Check comments, owners and open PRs before starting; do not take over claimed
 work. `good first issue` is exclusively for human-led contributors, including
-those directing AI assistance. Autonomous agents must never claim, assign,
-implement, submit PRs for, relabel to evade, or otherwise take over these issues;
+those directing AI assistance. Autonomous agents must never claim, comment on, edit, assign, relabel, close,
+implement, submit PRs for, or otherwise take over or bypass these issues;
 there are no exceptions, even with issue-specific maintainer authorization.
 
 Choose non-reserved documentation or a focused offline regression task (including

@@ -328,9 +328,8 @@ override blocked prerequisites or required final-head CI.
 A human contributor may propose or implement unclaimed work without a
 mandatory AI reviewer or pre-approval. Autonomous agents require specific authorization and an actual issue assignee
 for non-reserved work. `good first issue` is exclusively for human-led contributors
-(including human-directed AI assistance). Autonomous agents must never claim,
-assign, implement, submit PRs for, relabel to evade, or otherwise take over these
-issues, even with specific maintainer authorization. No exceptions.
+(including human-directed AI assistance). Autonomous agents must never claim, comment on, edit, assign, relabel, close,
+implement, submit PRs for, or otherwise take over or bypass these issues, even with specific maintainer authorization. No exceptions.
 Check PR ownership and coordinate before changing the same behavior.
 
 For request cancellation, prepared handles, reconnection or transaction
