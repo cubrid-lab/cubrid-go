@@ -278,7 +278,9 @@ Arguments are sent as bound values next to the SQL, for prepared statements
 and for direct `db.Query`/`db.Exec` calls alike; the SQL text is never
 rewritten, so quotes, backslashes and the server's `no_backslash_escapes`
 setting do not affect them. A value the driver cannot bind is an error; it is
-never interpolated instead.
+never interpolated instead. A call with arguments takes one statement; a text with
+[several statements](docs/API_REFERENCE.md#several-statements-with-arguments)
+is an error, and nothing runs.
 
 | Go Type | Bound as | Notes |
 |:--------|:---------|:------|

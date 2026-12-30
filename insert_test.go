@@ -545,7 +545,9 @@ func TestLastInsertIdNotStale(t *testing.T) {
 		{"no row", "INSERT INTO t (v) SELECT 1 FROM u", insertServer{columns: key, rows: -1}, 0, nil, 0},
 		{"remote table", "INSERT INTO t@srv (v) VALUES (1)", insertServer{columns: key}, 0, nil, 0},
 		{"key column from a query", "INSERT INTO t SELECT 1, 1", insertServer{columns: key}, 0, errNoKeyInsertSelect, 1},
-		{"several statements", oneInsert + "; INSERT INTO u VALUES (1)", insertServer{columns: key}, 0, errNoKeyBatch, 0},
+		// With arguments and in Prepare, the driver refuses such a text if it is
+		// sure. Here the end of the string depends on the session.
+		{"several statements", `INSERT INTO t (v) VALUES (1 + LENGTH('a\')); DELETE FROM u -- '))`, insertServer{columns: key}, 0, errNoKeyBatch, 0},
 		{"unknown syntax", "INSERT INTO t (v, 1", insertServer{columns: key}, 0, errNoKeyText, 0},
 		// The driver cannot know better than the server here.
 		{"view", oneInsert, insertServer{columns: noKey, view: true}, 99, nil, 1},

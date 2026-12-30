@@ -840,7 +840,8 @@ func (c *conn) afterRunErr(ran, step string, err error) error {
 
 // Prepare sends the SQL to the server (FC=2) and returns a reusable Stmt.
 // The server validates the SQL and returns a query handle, statement type,
-// bind-parameter count, and column metadata.
+// bind-parameter count, and column metadata. A query with several statements is
+// refused before anything is sent; see severalStatementsError.
 func (c *conn) Prepare(query string) (driver.Stmt, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

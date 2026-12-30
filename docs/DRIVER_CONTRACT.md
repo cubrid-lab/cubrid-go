@@ -25,9 +25,9 @@ Implementing an interface promises only what the "Contract" column says.
 |:----------|:------|:---------|:----------------------------------------------|
 | `Driver` | exists | `Open` parses the DSN and opens one session. `database/sql` uses `DriverContext` instead | none |
 | `DriverContext`, `Connector` | exists | the DSN is parsed once, and `sql.Open` returns a DSN error itself. The context of `Connect` bounds the dial and the handshake. `NewConnector` takes a typed `Config` | adding a `Config` field is additive |
-| `Conn`, `ConnPrepareContext` | exists | `PREPARE` on this session; cancel retires the session | none |
+| `Conn`, `ConnPrepareContext` | exists | `PREPARE` on this session; cancel retires the session. A text with several statements is refused before anything is sent | accepting more texts later is additive |
 | `ConnBeginTx` | exists | default, read committed and repeatable read; every other option is an error before anything is sent | accepting more levels later is additive |
-| `QueryerContext`, `ExecerContext` | exists | values are bound, never written into the SQL text | none |
+| `QueryerContext`, `ExecerContext` | exists | values are bound, never written into the SQL text. With arguments, a text with several statements is refused before anything is sent, because `EXECUTE` would run only the first ([rules and limits](API_REFERENCE.md#several-statements-with-arguments)) | accepting more texts later is additive |
 | `Pinger` | exists | one `GET_DB_VERSION` round trip; `driver.ErrBadConn` when the session is unusable | none |
 | `Validator` | exists | `false` once the session was retired, and while it has an open transaction with autocommit off. `database/sql` asks when a caller gives the connection back, and then closes it | see `SessionResetter` |
 | `SessionResetter` | exists | the same answer as `Validator`, as `driver.ErrBadConn`, when the next caller takes the connection. Neither sends anything: both go by the `CAS_INFO` of the last reply | **changes behavior with `autocommit=false`**: work that a call on `*sql.DB` leaves open is rolled back. A program can have relied on a later `Commit` of the same session ([below](#a-session-with-an-open-transaction)) |
@@ -36,7 +36,7 @@ Implementing an interface promises only what the "Contract" column says.
 | Named parameters (`sql.Named`) | unsupported | an error before anything is sent | none |
 | `Rows`, `RowsColumnTypeDatabaseTypeName` | exists | names as the server sends them | none |
 | `RowsColumnTypeLength`, `...Nullable`, `...PrecisionScale`, `...ScanType` | exists | unknown is reported as unknown, never guessed; a `NOT NULL` column in a statement with a join or `WITH ROLLUP` is unknown | none |
-| `RowsNextResultSet` | unsupported | a text with several statements returns the first result | adding it later is additive |
+| `RowsNextResultSet` | unsupported | a query without arguments whose text holds several statements returns the first result | adding it later is additive |
 | `Result` | exists | `RowsAffected` is the server's count. `LastInsertId` is the first key that this `INSERT` generated, 0 if it generated none, and usually an error if the driver cannot tell. For a view, or a table that the user cannot read, it can be the id of an earlier `INSERT` ([rules and limits](API_REFERENCE.md#lastinsertid)) | none |
 
 ### A session with an open transaction
@@ -79,6 +79,7 @@ Every reconnect starts a new generation. A handle or cursor from an earlier gene
 | Probe before a request fails, no open transaction | no | none: the driver reconnects and then sends | done by the driver, once | new generation | `TestCheckReconnectReconnectsWhenProbeFails`, `TestReplayConnectionLostBeforeSend` |
 | The reconnect itself fails | no | the dial or handshake error | safe | retired | `TestCanceledReconnectHandshakeRetiresConn` |
 | Socket dies before one byte of the request was accepted | no | `driver.ErrBadConn` | done by `database/sql` | retired | `TestRoundTripWriteFailureClassifiesByAcceptedBytes` |
+| A text with several statements, with arguments or in `Prepare` | no | `*ProgrammingError`, "nothing was executed" | run each statement in a call of its own | unchanged, also an open transaction | `TestSeveralStatementsAreRefused`, `TestSeveralStatementsThroughDatabaseSQL`, live `TestSeveralStatementsIntegration` |
 | Write stops part way | unknown | `*OperationalError`, "execution outcome unknown" | **never automatic** | retired | same test |
 | Reply lost after the request was sent, for example an `INSERT` | unknown | `*OperationalError`, "execution outcome unknown" | **never automatic** | retired | `TestRoundTripReadFailureAfterSentInsertMustNotBeRetried`, `TestDirectExecLostReplyIsNotReplayed`, `TestReplayConnectionLostAfterSend` |
 | Malformed reply | unknown | an error that says "malformed CAS reply". It adds "execution outcome unknown" only for a frame length that is not possible, not for a body that does not parse | **never automatic** | retired | `TestMalformedRepliesRetireConnection` |

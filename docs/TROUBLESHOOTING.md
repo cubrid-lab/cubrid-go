@@ -14,6 +14,7 @@ Common issues and solutions when using cubrid-go.
   - [Prepared statement fails after a broker restart](#prepared-statement-fails-after-a-broker-restart)
 - [Query Issues](#query-issues)
   - [Expected N bind args, got M](#expected-n-bind-args-got-m)
+  - [The text holds more than one statement](#the-text-holds-more-than-one-statement)
   - [Unsupported value type](#unsupported-value-type)
   - [LastInsertId returns 0](#lastinsertid-returns-0)
   - [Numeric precision loss](#numeric-precision-loss)
@@ -269,6 +270,23 @@ db.Query("SELECT * FROM t WHERE a = ? AND b = ? AND c = ?", val1, val2)
 // CORRECT
 db.Query("SELECT * FROM t WHERE a = ? AND b = ? AND c = ?", val1, val2, val3)
 ```
+
+### The text holds more than one statement
+
+**Error**: `cubrid: [-1] the text holds more than one statement, and nothing was executed: ...`
+
+With arguments, or in a prepared statement, CUBRID runs only the first statement of a text. The driver returns this error instead of dropping the others. GORM with `PrepareStmt: true` prepares every text, so it reports the error without arguments too. The exception is `db.Raw(...).Row()`, which panics; see [Raw SQL](GORM.md#raw-sql).
+
+```go
+// WRONG
+db.Exec("DELETE FROM a WHERE id = ?; DELETE FROM b WHERE id = ?", id, id)
+
+// CORRECT: one call per statement, in a transaction if they belong together
+tx.Exec("DELETE FROM a WHERE id = ?", id)
+tx.Exec("DELETE FROM b WHERE id = ?", id)
+```
+
+See [Several statements with arguments](API_REFERENCE.md#several-statements-with-arguments).
 
 ### Unsupported value type
 
