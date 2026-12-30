@@ -229,7 +229,11 @@ func TestPoolDropsSessionWithOpenTransactionIntegration(t *testing.T) {
 
 	// The same holds for DDL: the table is gone when the Exec returns.
 	ddl := table + "_ddl"
-	t.Cleanup(func() { _, _ = observer.Exec("DROP TABLE IF EXISTS " + ddl) })
+	t.Cleanup(func() {
+		if _, err := observer.Exec("DROP TABLE IF EXISTS " + ddl); err != nil {
+			t.Errorf("drop %s: %v", ddl, err)
+		}
+	})
 	mustExec(t, manual, "CREATE TABLE "+ddl+" (id INT)")
 	var tables int
 	if err := observer.QueryRow("SELECT COUNT(*) FROM db_class WHERE class_name = ?", strings.ToLower(ddl)).Scan(&tables); err != nil || tables != 0 {
