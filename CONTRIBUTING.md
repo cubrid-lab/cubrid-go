@@ -326,8 +326,11 @@ read the saved labels before clearing the triage status. Priority does not
 override blocked prerequisites or required final-head CI.
 
 A human contributor may propose or implement unclaimed work without a
-mandatory AI reviewer or pre-approval. Maintainer-operated autonomous agents
-need specific authorization and an actual issue assignee for reserved work.
+mandatory AI reviewer or pre-approval. Autonomous agents require specific authorization and an actual issue assignee
+for non-reserved work. `good first issue` is exclusively for human-led contributors
+(including human-directed AI assistance). Autonomous agents must never claim,
+assign, implement, submit PRs for, relabel to evade, or otherwise take over these
+issues, even with specific maintainer authorization. No exceptions.
 Check PR ownership and coordinate before changing the same behavior.
 
 For request cancellation, prepared handles, reconnection or transaction

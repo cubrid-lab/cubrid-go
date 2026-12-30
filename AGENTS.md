@@ -87,11 +87,14 @@ may participate in an opt-in local pilot only when the maintainer explicitly
 authorizes a specific non-reserved issue and scope, identifies the accountable
 human operator, and records the actual implementer in GitHub Assignees.
 Check comments, owners and open PRs before starting; do not take over claimed
-work or consume newcomer opportunities in this pilot. Existing separate
-authorization rules for reserved work still apply.
+work. `good first issue` is exclusively for human-led contributors, including
+those directing AI assistance. Autonomous agents must never claim, assign,
+implement, submit PRs for, relabel to evade, or otherwise take over these issues;
+there are no exceptions, even with issue-specific maintainer authorization.
 
-Choose a narrow documentation, offline regression or protocol framing/fuzz
-task, with observable acceptance criteria and non-goals. Stop if scope,
+Choose non-reserved documentation or a focused offline regression task (including
+protocol framing/fuzz work only if it is a focused offline regression), with
+observable acceptance criteria and non-goals. Stop if scope,
 ownership, evidence, permission or safety becomes uncertain. Preserve
 database/sql compatibility and the connection, CAS, TLS, transaction and
 retry invariants; no privileged workflow, merge or release is authorized
