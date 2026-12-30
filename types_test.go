@@ -61,6 +61,50 @@ func TestInterpolateArgsHandlesEscapedSingleQuote(t *testing.T) {
 	}
 }
 
+func TestInterpolateArgsSkipsQuestionMarkInQuotedIdentifiers(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		sql  string
+		args []driver.Value
+		want string
+	}{
+		{
+			name: "bracket identifier",
+			sql:  "SELECT [col?name] FROM [tbl?] WHERE id = ?",
+			args: []driver.Value{int64(7)},
+			want: "SELECT [col?name] FROM [tbl?] WHERE id = 7",
+		},
+		{
+			name: "backtick identifier",
+			sql:  "SELECT `col?name` FROM `tbl?` WHERE id = ?",
+			args: []driver.Value{int64(8)},
+			want: "SELECT `col?name` FROM `tbl?` WHERE id = 8",
+		},
+		{
+			name: "doubled backtick inside identifier",
+			sql:  "SELECT `a``?b` FROM t WHERE id = ?",
+			args: []driver.Value{int64(9)},
+			want: "SELECT `a``?b` FROM t WHERE id = 9",
+		},
+		{
+			name: "mixed quoted identifiers string and comments",
+			sql:  "SELECT [a?], `b``?`, '?' /* ? */ -- ?\nFROM t WHERE id = ?",
+			args: []driver.Value{int64(10)},
+			want: "SELECT [a?], `b``?`, '?' /* ? */ -- ?\nFROM t WHERE id = 10",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := InterpolateArgs(tc.sql, tc.args)
+			if err != nil {
+				t.Fatalf("InterpolateArgs returned error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("unexpected SQL\nwant: %s\n got: %s", tc.want, got)
+			}
+		})
+	}
+}
+
 func TestInterpolateArgsWithNoPlaceholders(t *testing.T) {
 	sql := "SELECT 1"
 	got, err := InterpolateArgs(sql, nil)
