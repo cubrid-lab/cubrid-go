@@ -20,7 +20,7 @@ func endTx(t *testing.T, defaultAutoCommit bool, reply int32, rollback bool) (*c
 	go func() {
 		consumeOneRequest(t, server)
 		if reply == 0 {
-			_, _ = server.Write(simpleResponsePacket(0))
+			_, _ = server.Write(outTranPacket(make([]byte, SizeInt)))
 			return
 		}
 		// Error reply: -1, error code, null-terminated message.

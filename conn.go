@@ -21,8 +21,8 @@ const defaultFetchSize = 100
 
 // conn is a single TCP connection, plain or with TLS, to the CUBRID CAS broker.
 // It implements driver.Conn, driver.Pinger, driver.Validator,
-// driver.ConnBeginTx, driver.ConnPrepareContext, driver.QueryerContext and
-// driver.ExecerContext.
+// driver.SessionResetter, driver.ConnBeginTx, driver.ConnPrepareContext,
+// driver.QueryerContext and driver.ExecerContext.
 type conn struct {
 	mu       sync.Mutex
 	socket   net.Conn
@@ -125,6 +125,7 @@ var _ driver.ConnPrepareContext = (*conn)(nil)
 var _ driver.ConnBeginTx = (*conn)(nil)
 var _ driver.Pinger = (*conn)(nil)
 var _ driver.Validator = (*conn)(nil)
+var _ driver.SessionResetter = (*conn)(nil)
 
 // connect performs the two-step CUBRID broker handshake and opens the database.
 func (c *conn) connect() error {
@@ -1084,15 +1085,48 @@ func (c *conn) Ping(ctx context.Context) error {
 	return err
 }
 
-// IsValid implements driver.Validator. database/sql calls it before it
-// returns a connection to the pool or reuses one: a connection that a
-// request retired (a canceled or timed-out request whose reply may still be
-// in flight, a lost reply, a failed reconnect) is closed instead of being
-// handed to the next caller.
+// IsValid implements driver.Validator. database/sql calls it when a caller
+// gives a connection back, and closes the connection if the answer is false.
+// That is the case for a connection that
+//
+//   - a request retired: a canceled or timed-out request whose reply may still
+//     be in flight, a lost reply, a failed reconnect.
+//   - has an open transaction with autocommit off. The next caller would
+//     continue it, and its Commit would commit work that is not its own. Closing
+//     the connection makes the server roll the transaction back.
+//
+// ResetSession gives the same answer, but only when the next caller takes the
+// connection. That is late: until then the transaction would hold its locks, and
+// a caller that waits for a connection of a full pool would get
+// driver.ErrBadConn after three such connections.
 func (c *conn) IsValid() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return !c.closed
+	return c.reusableLocked()
+}
+
+// ResetSession implements driver.SessionResetter. database/sql calls it when a
+// caller takes a connection from the pool. IsValid has already refused a session
+// with an open transaction, but a statement that is closed while its connection
+// is idle sends one more request, whose reply can report one. ResetSession sends
+// nothing. It returns driver.ErrBadConn, because database/sql ignores any other
+// error.
+func (c *conn) ResetSession(context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.reusableLocked() {
+		return driver.ErrBadConn
+	}
+	return nil
+}
+
+// reusableLocked reports whether another caller can use the session. It goes by
+// CAS_INFO of the last reply. With autocommit on, that can report an open
+// transaction too, for example after rows that were closed before the last one.
+// It holds no uncommitted work of a caller, and the next statement ends it, so
+// such a session stays in use. The caller holds c.mu.
+func (c *conn) reusableLocked() bool {
+	return !c.closed && (c.autoCommit || c.casInfo[0] == casInfoStatusOutTran)
 }
 
 func (c *conn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {

@@ -834,8 +834,9 @@ func TestInsertLookupFails(t *testing.T) {
 					if n, err := res.RowsAffected(); n != 1 || err != nil {
 						t.Errorf("%s: RowsAffected = %d, %v", name, n, err)
 					}
-					if c.IsValid() != (answer == answerOtherError) {
-						t.Errorf("%s: IsValid = %v", name, c.IsValid())
+					// Not IsValid, which is false for an open transaction too.
+					if c.closed != (answer != answerOtherError) {
+						t.Errorf("%s: closed = %v", name, c.closed)
 					}
 					if log := s.stop(c); count(log, "INSERT") != 1 {
 						t.Errorf("%s: requests %q; want one INSERT", name, log)

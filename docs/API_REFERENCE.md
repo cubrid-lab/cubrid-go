@@ -68,12 +68,22 @@ cubrid://[user[:password]]@host[:port]/database[?autocommit=true&timeout=30s&rea
 | `host`       | `string`   | `localhost` | CUBRID broker hostname or IP address                   |
 | `port`       | `int`      | `33000`     | CUBRID broker port                                     |
 | `database`   | `string`   | *(required)* | Target database name                                  |
-| `autocommit` | `bool`     | `true`      | Enable auto-commit mode                                |
+| `autocommit` | `bool`     | `true`      | Enable auto-commit mode. With `false`, use a `*sql.Tx` or a `*sql.Conn` for every change: see [`autocommit=false`](#autocommitfalse) |
 | `timeout`    | `duration` | `30s`       | Connection timeout ([Go duration](https://pkg.go.dev/time#ParseDuration) format). Also bounds the session check before a request, the handshake when the connection reconnects and the isolation-level restore after a transaction; `0` disables the bound |
 | `readTimeout` | `duration` | `0` (no bound) | How long to wait for the reply to a request that takes no context: each request for more rows (`FETCH`), `Commit` and `Rollback`. Like the read timeout of other Go database drivers it is off by default; set it above your slowest commit or rollback, because a reply that does not arrive in time retires the connection and leaves the outcome unknown |
 | `tls` | `bool` | `false` | `true` requires TLS 1.2 or newer to a broker with `SSL=ON`. The certificate chain and the host name are verified, and the driver never falls back to a plain connection. See [TLS](TLS_TRANSPORT.md) |
 | `tlsCA` | `string` | the system's roots | Path of a PEM file with the CA certificates to trust instead. Needs `tls=true`; read once, when the DSN is parsed |
 | `tlsServerName` | `string` | `host` | Name or IP address that the certificate must be valid for. Needs `tls=true` |
+
+### `autocommit=false`
+
+A statement outside a `*sql.Tx` then leaves a transaction open, and nothing commits it for you:
+
+- **`db.Exec` does not keep its work.** When the call ends, the connection goes back to the pool. The driver closes it instead, and the server rolls the work back. `Exec` returns no error. Otherwise the next caller of that connection would commit or roll back work that is not its own.
+- **On one `*sql.Conn` the transaction stays open** until you end it. Get a `*sql.Tx` from `conn.BeginTx` and call `Commit`: it also commits the statements before it. `conn.Close` without that rolls back.
+- **Each statement on `*sql.DB` opens a new connection**, a `SELECT` too. Read inside a `*sql.Tx` or on a `*sql.Conn` as well.
+
+cubrid-go v0.3.0 and earlier gave the connection to the next caller with the transaction still open. A program with one caller at a time could rely on that: a `db.Exec`, or GORM's `AutoMigrate`, was committed by the next `Commit` on the same connection. In v0.3.0, `Commit` and `Rollback` also switched their connection to `autocommit=true` for good, so every later `db.Exec` on it was committed at once, also with several callers. **Such a program now loses that work.** Put it in a transaction, or use `autocommit=true`, the default.
 
 ### DSN Examples
 

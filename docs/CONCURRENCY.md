@@ -58,6 +58,7 @@ holds it for every call into the driver for that connection:
 | `Stmt.Close` of a statement prepared on a `Tx` or `Conn` | `stmt.Close` | statement lock, which is the connection lock |
 | `Stmt.Close` of a `DB` statement | `stmt.Close` | statement lock, which is the connection lock; while a request uses the connection, the close is deferred until the connection is returned to the pool |
 | `Tx.Commit`, `Tx.Rollback`, including the rollback when the transaction's context is canceled | `tx.Commit`, `tx.Rollback` | connection lock |
+| giving a connection back to the pool, taking one from it | `conn.IsValid`, `conn.ResetSession` | connection lock |
 | closing a pooled connection | `conn.Close` | connection lock |
 
 So `database/sql` never calls into one driver connection from two goroutines
@@ -82,7 +83,7 @@ the reply. Every path that can send a request or reconnect holds it:
 | `rows.Close` (when the rows own their handle), and `rows.Next` or `rows.Close` when it sends a closed statement's deferred `CLOSE_REQ` | yes | yes | no |
 | `tx.Commit`, `tx.Rollback` | yes | yes | no (`END_TRAN` is bounded by the DSN `readTimeout` when set) |
 | `conn.Begin`, `conn.BeginTx` | no (nothing is sent) | yes (`BeginTx` rejects unsupported options before it takes the lock) | no |
-| `conn.IsValid` (`driver.Validator`; reads `closed` so `database/sql` drops a retired connection instead of pooling it) | no (nothing is sent) | yes | no |
+| `conn.IsValid` (`driver.Validator`), `conn.ResetSession` (`driver.SessionResetter`); they read `closed`, `autoCommit` and `casInfo`, so that `database/sql` drops a retired connection, or one with an open transaction and autocommit off, instead of handing it to the next caller | no (nothing is sent) | yes | no |
 | `conn.Close` | no | yes | no |
 
 ### Connection state and what protects it
