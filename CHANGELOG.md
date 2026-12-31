@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.4.0](https://github.com/cubrid-lab/cubrid-go/compare/v0.3.0...v0.4.0) (2026-12-31)
 
+The curated release note, with the upgrade notes, is [docs/releases/v0.4.0.md](docs/releases/v0.4.0.md).
 
 ### ⚠ BREAKING CHANGES
 
@@ -64,10 +65,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * validate sizes and counts in CAS replies before allocating or slicing ([#103](https://github.com/cubrid-lab/cubrid-go/issues/103)) ([d5c9c9f](https://github.com/cubrid-lab/cubrid-go/commit/d5c9c9fb0fff0a08c5ae76c9dcf102b00e670bf7))
 * warn about a changed column instead of failing in AutoMigrate ([#259](https://github.com/cubrid-lab/cubrid-go/issues/259)) ([5170b55](https://github.com/cubrid-lab/cubrid-go/commit/5170b5546e3dc98831ad25243c482239a619e0ce))
 
-
-### Code Refactoring
-
-* move the GORM dialector into its own nested module ([#147](https://github.com/cubrid-lab/cubrid-go/issues/147)) ([cee771f](https://github.com/cubrid-lab/cubrid-go/commit/cee771f47b31256be74b28e2931294f98ca5c348))
 
 ## [0.3.0](https://github.com/cubrid-lab/cubrid-go/compare/v0.2.1...v0.3.0) (2026-12-09)
 
