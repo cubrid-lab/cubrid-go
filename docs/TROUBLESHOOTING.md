@@ -471,7 +471,7 @@ db.Exec("ALTER TABLE users MODIFY COLUMN email VARCHAR(500)")
 cubrid: column "events"."report" is VARCHAR(256), but the model says varchar(100000); AutoMigrate does not change it
 ```
 
-The `type:` tag was changed after the column was created, or the table comes from cubrid-go v0.3.0 or earlier, which ignored these tags. AutoMigrate does not change such a column. See [Columns created without their type tag](GORM.md#columns-created-without-their-type-tag).
+The model was changed after the column was created, the table was not created by AutoMigrate, or it comes from cubrid-go v0.3.0 or earlier, which ignored `type:` tags. AutoMigrate does not change such a column. See [Columns that differ from the model](GORM.md#columns-that-differ-from-the-model).
 
 ### AutoMigrate cannot create a foreign key (error -921)
 

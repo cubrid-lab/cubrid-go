@@ -106,22 +106,31 @@ func ownTagType(field *schema.Field) string {
 	return typeOnly(sqlType) // GORM copied the tag of a key
 }
 
-// MigrateColumn compares an existing column with its field, for AutoMigrate. A
-// column whose field has a type tag stays as it is: the SQL that GORM sends to
-// change a type is a syntax error on CUBRID, and changing a type can fail or
-// lose data, so that is left to the application. AutoMigrate logs a warning if
-// the column is not what the model says. Earlier releases ignored the tag and
-// created most of these columns as VARCHAR(256).
+// MigrateColumn compares an existing column with its field, for AutoMigrate. The
+// column stays as it is: the SQL that GORM sends to change one, ALTER COLUMN ...
+// TYPE, is a syntax error on CUBRID, and changing a type can fail or lose data,
+// so that is left to the application. AutoMigrate logs a warning if the column
+// is not what the model says. A field with a type tag often differs in a table
+// of an earlier release, which ignored the tag and created a VARCHAR(256). The
+// default is not compared, because the driver cannot tell that of a column.
 func (m *Migrator) MigrateColumn(dst interface{}, field *schema.Field, column gorm.ColumnType) error {
-	if taggedType(field) == "" {
-		return m.Migrator.MigrateColumn(dst, field, columnWithDefaultOf{column, field})
+	if field.IgnoreMigration {
+		return nil
 	}
 	is, want := describeColumn(column), m.DataTypeOf(field)
 	differs := differsFrom(column, want)
-	if nullable, known := column.Nullable(); known && nullable && field.NotNull && !field.PrimaryKey {
-		is, want, differs = is+" without NOT NULL", want+" NOT NULL", true
+	if nullable, known := column.Nullable(); known && !field.PrimaryKey {
+		inType := notNullInType.MatchString(quotedText.ReplaceAllString(want, "''"))
+		if nullable && (field.NotNull || inType) {
+			is, differs = is+" without NOT NULL", true
+			if !inType {
+				want += " NOT NULL"
+			}
+		} else if !nullable && !field.NotNull && !inType {
+			is, differs = is+" NOT NULL", true
+		}
 	}
-	if field.IgnoreMigration || !differs {
+	if !differs {
 		return nil
 	}
 	return m.RunWithValue(dst, func(stmt *gorm.Statement) error {
@@ -131,6 +140,14 @@ func (m *Migrator) MigrateColumn(dst interface{}, field *schema.Field, column go
 		return nil
 	})
 }
+
+// notNullInType finds a type tag that makes the column NOT NULL by itself. Words
+// inside quotes, as in ENUM('NOT NULL'), do not count, so quotedText is taken out
+// first.
+var (
+	notNullInType = regexp.MustCompile(`(?i)\b(?:NOT\s+NULL|PRIMARY\s+KEY)\b`)
+	quotedText    = regexp.MustCompile(`'[^']*'`)
+)
 
 // describeColumn returns the type of a column as the server reports it.
 func describeColumn(column gorm.ColumnType) string {
@@ -145,18 +162,23 @@ func describeColumn(column gorm.ColumnType) string {
 }
 
 // differsFrom reports whether an existing column has another type, length or
-// decimal size than the type tag. It says no if it cannot tell, for example for
-// a type that it does not know. Only a VARCHAR(256) column is then reported,
-// because that is what earlier releases created for any tag.
-func differsFrom(column gorm.ColumnType, tag string) bool {
+// decimal size than sqlType, the type tag or what DataTypeOf chose. It says no if
+// it cannot tell, for example for a type that it does not know. Only a
+// VARCHAR(256) column is then reported, because that is what earlier releases
+// created for any tag.
+func differsFrom(column gorm.ColumnType, sqlType string) bool {
 	name := column.DatabaseTypeName()
 	length, hasLength := column.Length()
-	want := typeInTag.FindStringSubmatch(strings.Join(strings.Fields(strings.ToLower(tag)), " "))
+	want := typeInTag.FindStringSubmatch(strings.Join(strings.Fields(strings.ToLower(sqlType)), " "))
+	if want != nil && want[1] == "string" {
+		want[1], want[2] = "varchar", "1073741823" // the server does not tell them apart
+	}
 	if want == nil || serverTypeNames[want[1]] == "" || strings.Contains(want[4], "time zone") ||
-		want[2] == "" && serverTypeNames[want[1]] == "VARCHAR" {
+		want[2] == "" && serverTypeNames[want[1]] == "VARCHAR" ||
+		want[2] != "" && serverTypeNames[want[1]] == "FLOAT" { // FLOAT(n) can be a DOUBLE
 		return name == "VARCHAR" && length == 256
 	}
-	if name == "" {
+	if name == "" || name == "UNKNOWN" {
 		return false
 	}
 	if name != serverTypeNames[want[1]] {
@@ -178,13 +200,14 @@ func differsFrom(column gorm.ColumnType, tag string) bool {
 var typeInTag = regexp.MustCompile(`^([a-z]+(?: varying| precision)?) ?(?:\( ?(\d+) ?(?:, ?(\d+) ?)?\))?(.*)$`)
 
 // serverTypeNames maps the names of types in SQL to those that the driver
-// reports. FLOAT is not here, because FLOAT(n) can be a DOUBLE.
+// reports.
 var serverTypeNames = map[string]string{
 	"char": "CHAR", "character": "CHAR",
 	"varchar": "VARCHAR", "char varying": "VARCHAR", "character varying": "VARCHAR",
 	"bit": "BIT", "bit varying": "BIT VARYING",
 	"smallint": "SMALLINT", "short": "SMALLINT", "int": "INTEGER", "integer": "INTEGER", "bigint": "BIGINT",
 	"numeric": "NUMERIC", "decimal": "NUMERIC", "dec": "NUMERIC",
-	"double": "DOUBLE", "double precision": "DOUBLE", "monetary": "MONETARY",
+	"float": "FLOAT", "real": "FLOAT", "double": "DOUBLE", "double precision": "DOUBLE", "monetary": "MONETARY",
 	"date": "DATE", "time": "TIME", "timestamp": "TIMESTAMP", "datetime": "DATETIME",
+	"blob": "BLOB", "clob": "CLOB",
 }
