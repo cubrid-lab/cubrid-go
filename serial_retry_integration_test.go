@@ -2,6 +2,7 @@ package cubrid
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -31,7 +32,7 @@ func TestIntegrationStmtPoolingErrorDoesNotConsumeSerial(t *testing.T) {
 		return v
 	}
 	for _, altered := range []string{"go_pool_dst", "go_pool_src"} {
-		t.Run(altered, func(t *testing.T) {
+		attempt := func(t *testing.T) error {
 			cleanup := func() {
 				_, _ = db.ExecContext(ctx, "DROP TABLE IF EXISTS go_pool_dst")
 				_, _ = db.ExecContext(ctx, "DROP TABLE IF EXISTS go_pool_src")
@@ -50,7 +51,7 @@ func TestIntegrationStmtPoolingErrorDoesNotConsumeSerial(t *testing.T) {
 			}
 			defer func() { _ = sc.Close() }()
 			const insert = "INSERT INTO go_pool_dst (id) SELECT go_pool_serial.NEXT_VALUE FROM go_pool_src"
-			err = sc.Raw(func(dc any) error {
+			return sc.Raw(func(dc any) error {
 				c := dc.(*conn)
 				prepared, err := c.Prepare(insert)
 				if err != nil {
@@ -93,6 +94,16 @@ func TestIntegrationStmtPoolingErrorDoesNotConsumeSerial(t *testing.T) {
 				}
 				return nil
 			})
+		}
+		t.Run(altered, func(t *testing.T) {
+			// The server may replace its process between two requests, for
+			// example when it uses too much memory. The driver then opens a new
+			// session and refuses to send the old handle, so start again.
+			err := attempt(t)
+			for i := 0; i < 2 && errors.Is(err, errStaleHandle); i++ {
+				t.Logf("start again: %v", err)
+				err = attempt(t)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -10,7 +10,10 @@
 //
 // GORM example:
 //
-//	import "github.com/cubrid-lab/cubrid-go/dialector"
+//	import (
+//	    "gorm.io/gorm"
+//	    cubrid "github.com/cubrid-lab/cubrid-go/dialector"
+//	)
 //
 //	db, err := gorm.Open(cubrid.Open("cubrid://dba:@localhost:33000/demodb"), &gorm.Config{})
 //

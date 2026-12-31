@@ -507,6 +507,23 @@ fit. The server converts a bound value to the column type, and refuses what it
 cannot convert (for example an `int64` beyond `INTEGER`, or a time before 1970
 for `TIMESTAMP`) with an error instead of storing something else.
 
+#### Comparing `CHAR` and `FLOAT` columns with arguments
+
+In these two cases the server matches other rows than for the same value
+written into the SQL, and reports no error. The official JDBC driver gets the
+same results.
+
+- **`CHAR(n)` with a list of arguments, on CUBRID 11.0 and later.** With two or
+  more strings shorter than `n`, `c IN (?, ?)` matches no row and
+  `c NOT IN (?, ?)` matches every row, so `DELETE ... WHERE c NOT IN (?, ?)`
+  also deletes the rows to keep. Write `RTRIM(c) IN (?, ?)` or
+  `c IN (CAST(? AS CHAR(5)), CAST(? AS CHAR(5)))`, or pad the strings with
+  spaces to the length of the column. `c = ?` and `VARCHAR` columns are not
+  affected.
+- **`FLOAT` with a `float64`.** `f = ?` with `1.1` matches no row, because the
+  argument is a `DOUBLE` and the stored `FLOAT` has fewer digits. Pass a
+  `float32`, or write `f = CAST(? AS FLOAT)`.
+
 The argument count must equal the number of `?` placeholders the server found
 when preparing; otherwise the call fails and no `EXECUTE` is sent. A call
 made while rows are still open prepares its temporary handle first and
