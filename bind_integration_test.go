@@ -30,6 +30,32 @@ func openIntegrationConn(t *testing.T) *conn {
 	return dc.(*conn)
 }
 
+// settleSession returns when the server process of c has stayed the same after a
+// statement. The server ends a process that uses too much memory ("CAS MEMORY
+// USAGE ... HAS EXCEEDED MAX SIZE" in its log) when a statement has ended, and
+// the tests that ran before can leave such a process. A handle that a test
+// holds itself would then be lost between two requests.
+func settleSession(t *testing.T, c *conn) {
+	t.Helper()
+	for i := 0; i < 50; i++ { // more than MAX_NUM_APPL_SERVER, which is 40
+		c.mu.Lock()
+		before := c.generation
+		c.mu.Unlock()
+		for j := 0; j < 2; j++ { // the second one notices that the process is gone
+			if _, err := c.ExecContext(context.Background(), "SELECT 1", nil); err != nil {
+				t.Fatalf("settle the session: %v", err)
+			}
+		}
+		c.mu.Lock()
+		after := c.generation
+		c.mu.Unlock()
+		if before == after {
+			return
+		}
+	}
+	t.Fatal("the server ends its process after each statement")
+}
+
 // probeRoundTrip sends req, logs the request and reply bytes as evidence of
 // what the server was sent and answered, and returns the reply.
 func probeRoundTrip(t *testing.T, c *conn, what string, req []byte) []byte {
@@ -70,6 +96,7 @@ func TestBindWireProbeIntegration(t *testing.T) {
 		t.Skip("integration test")
 	}
 	c := openIntegrationConn(t)
+	settleSession(t, c)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
