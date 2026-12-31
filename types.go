@@ -75,6 +75,7 @@ func findBindPlaceholders(sql string) []int {
 		scanSingleQuote
 		scanBracketIdent
 		scanBacktickIdent
+		scanDoubleQuoteIdent
 		scanBlockComment
 		scanLineComment
 	)
@@ -93,6 +94,8 @@ func findBindPlaceholders(sql string) []int {
 				state = scanBracketIdent
 			case '`':
 				state = scanBacktickIdent
+			case '"':
+				state = scanDoubleQuoteIdent
 			case '/':
 				if i+1 < len(sql) && sql[i+1] == '*' {
 					state = scanBlockComment
@@ -121,6 +124,14 @@ func findBindPlaceholders(sql string) []int {
 		case scanBacktickIdent:
 			if ch == '`' {
 				if i+1 < len(sql) && sql[i+1] == '`' {
+					i++
+					continue
+				}
+				state = scanNormal
+			}
+		case scanDoubleQuoteIdent:
+			if ch == '"' {
+				if i+1 < len(sql) && sql[i+1] == '"' {
 					i++
 					continue
 				}
