@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"time"
 )
 
 var _ driver.StmtExecContext = (*stmt)(nil)
@@ -174,10 +175,23 @@ func ctxErrOr(ctx context.Context, err error) error {
 	if errors.As(err, &ran) {
 		return err
 	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
+	if ctxErr := endedErr(ctx); ctxErr != nil {
 		return ctxErr
 	}
 	return err
+}
+
+// endedErr returns ctx's error if ctx is done or its deadline has passed. The
+// socket has the same deadline as ctx and can report it first, a moment before
+// ctx does, so the time is checked as well.
+func endedErr(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if d, ok := ctx.Deadline(); ok && !time.Now().Before(d) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 // checkArgCount rejects an argument count that differs from the statement's

@@ -875,10 +875,7 @@ func (c *conn) PrepareContext(ctx context.Context, query string) (driver.Stmt, e
 
 	s, err := c.prepareLocked(query)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
-		return nil, err
+		return nil, ctxErrOr(ctx, err)
 	}
 	return s, nil
 }

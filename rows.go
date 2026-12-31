@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"time"
 )
 
 // rows implements driver.Rows and iterates over a CUBRID result set.
@@ -239,21 +238,10 @@ func (r *rows) fetch() (*FetchResult, error) {
 	fetchReq := WriteFetch(r.queryHandle, r.fetchedCount, r.fetchSize, c.casInfo)
 	resp, err := c.sendAndRecvHandle(r.generation, fetchReq)
 	if err != nil {
-		// The socket deadline can fire just before the context reports
-		// that its deadline has passed, so check the time as well.
-		ended := func(ctx context.Context) error {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if d, ok := ctx.Deadline(); ok && !time.Now().Before(d) {
-				return context.DeadlineExceeded
-			}
-			return nil
-		}
-		if ctxErr := ended(ctx); ctxErr != nil {
+		if ctxErr := endedErr(ctx); ctxErr != nil {
 			return nil, ctxErr
 		}
-		if ended(reqCtx) != nil {
+		if endedErr(reqCtx) != nil {
 			return nil, readTimeoutErr(err)
 		}
 		return nil, err
