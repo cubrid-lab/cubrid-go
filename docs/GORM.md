@@ -17,6 +17,7 @@ Complete guide for using CUBRID with [GORM](https://gorm.io), Go's most popular 
   - [CUBRID Type Mapping](#cubrid-type-mapping)
   - [The type tag](#the-type-tag)
 - [AutoMigrate](#automigrate)
+  - [Columns that differ from the model](#columns-that-differ-from-the-model)
   - [Columns created without their type tag](#columns-created-without-their-type-tag)
 - [CRUD Operations](#crud-operations)
   - [Create](#create)
@@ -292,7 +293,7 @@ db.AutoMigrate(&User{}, &Product{}, &Order{})
 
 **What AutoMigrate does NOT do:**
 - Delete columns
-- Change column types
+- Change the type, the length or the `NOT NULL` of an existing column. If the column is not what the model says, `AutoMigrate` logs a warning and goes on: see [Columns that differ from the model](#columns-that-differ-from-the-model)
 - Change the default of an existing column. It does not compare it with the `default` tag either: the driver cannot tell the default of a column
 - Add the constraint of a `check:` tag to an existing table. CUBRID does not store it, so it would be sent on each run. `AutoMigrate` logs a warning instead
 - Drop tables
@@ -301,12 +302,27 @@ To change a default, do it yourself, for example `ALTER TABLE users MODIFY COLUM
 
 > **Note**: Outside a transaction, each statement of `AutoMigrate` commits by itself, so a run that fails midway leaves its earlier changes in place. Inside a transaction, a rollback undoes them: see [Schema Changes in a Transaction](#schema-changes-in-a-transaction).
 
+### Columns that differ from the model
+
+`AutoMigrate` compares an existing column with its field, with or without a `type:` tag. It never changes the column, so the stored data does not change. If the column is not what the model says, it logs a warning on each run and goes on with the next column:
+
+```
+cubrid: column "users"."name" is VARCHAR(100), but the model says VARCHAR(200); AutoMigrate does not change it
+```
+
+It compares the type, the length, the precision and scale of a `NUMERIC`, and `NOT NULL`. A `string` field without `size:` counts as `VARCHAR(256)`. It cannot compare every type, for example not the elements of a `SET`, and it does not compare the default.
+
+To correct the column, change it yourself as shown in the next section. To keep the column and stop the warning, write in the model what the column is, for example `size:100`, `type:INTEGER` or `not null`. Two cases need more:
+
+- GORM reads some type names, such as `INT` and `FLOAT`, as its own: see [The type tag](#the-type-tag).
+- A foreign key gets the type of its key, so write the type in the model of the key. If you migrate only the model with the foreign key, GORM may not know the relation, and the warning can then name `VARCHAR(256)`. Pass both models to the same `AutoMigrate` call.
+
 ### Columns created without their type tag
 
 cubrid-go v0.3.0 and earlier ignored the `type:` tag, so a table from such a release can have a `VARCHAR(256)` column where the model says `varchar(100000)` or `numeric(10,2)`. After you upgrade:
 
 - New tables and new columns get the tagged type.
-- `AutoMigrate` leaves an existing column alone when its field has a `type:` tag, or is a foreign key to a field that has one. It sends no `ALTER TABLE` for it, so the stored data does not change. If the column is not what the model says, it logs a warning on each run:
+- `AutoMigrate` leaves the existing column alone and logs a warning on each run:
 
   ```
   cubrid: column "events"."report" is VARCHAR(256), but the model says varchar(100000); AutoMigrate does not change it
@@ -314,7 +330,7 @@ cubrid-go v0.3.0 and earlier ignored the `type:` tag, so a table from such a rel
 
 - The program works with the old column as before.
 
-**The same holds when you change a tag later.** After a change from `varchar(100)` to `varchar(1000)`, the column still holds 100 characters. The warning compares the type, the length, the precision and scale of a `NUMERIC`, and `NOT NULL`. It cannot compare every type, for example not the elements of a `SET`.
+**The same holds when you change a tag later.** After a change from `varchar(100)` to `varchar(1000)`, the column still holds 100 characters.
 
 To correct the column, change it yourself. The statement can fail or change stored values when a value does not fit the new type, for example the text `n/a` in a column that becomes `NUMERIC`. So back up the table and try the statement on a copy first:
 
@@ -322,7 +338,7 @@ To correct the column, change it yourself. The statement can fail or change stor
 ALTER TABLE events MODIFY COLUMN report VARCHAR(100000);
 ```
 
-If the column has `NOT NULL` or `DEFAULT`, write them again in the statement. To keep the old column instead, write `type:varchar(256)` in the tag.
+If the column has `NOT NULL` or `DEFAULT`, write them again in the statement: some server versions remove what you leave out, without an error. To remove `NOT NULL`, write `NULL`. To keep the old column instead, write `type:varchar(256)` in the tag.
 
 **Keys need more care.** If the old column is a primary key, a new table that refers to it fails: its foreign key gets the tagged type, such as `char(36)`, but the key is still `VARCHAR(256)`, and CUBRID refuses different types (error -921). `MODIFY COLUMN` may not help, because CUBRID can refuse to change a column that a foreign key uses (error -1045). Write the type that the column **has** in the tag of the key. The new foreign keys then get it too:
 
