@@ -71,6 +71,9 @@ func openThroughForwarder(t *testing.T) (*lossyForwarder, *sql.DB) {
 		t.Fatal(err)
 	}
 	f := &lossyForwarder{l: l, server: u.Host}
+	if u.Port() == "" {
+		f.server = net.JoinHostPort(u.Hostname(), "33000")
+	}
 	u.Host = l.Addr().String()
 	db, err := sql.Open("cubrid", u.String())
 	if err != nil {
@@ -225,19 +228,21 @@ func checkUnknownOutcome(t *testing.T, err error) {
 	}
 }
 
-// eventualState waits until table has the wanted rows: the server needs a
-// moment to notice that a connection has ended and to roll its work back.
-func eventualState(t *testing.T, observer *sql.DB, table, want string) {
+// checkFinalState checks the rows of table when no transaction that changed it
+// is open any more. An uncommitted row cannot be seen, so reading the table
+// alone would also succeed before a wrong commit. Creating an index waits for
+// the end of these transactions: the server needs a moment to notice that a
+// connection has ended, or first finishes the statement that it runs.
+func checkFinalState(t *testing.T, observer *sql.DB, table, want string) {
 	t.Helper()
-	var state string
-	for end := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if state = tableState(t, observer, table); state == want {
-			return
-		}
-		if time.Now().After(end) {
-			t.Errorf("another session sees %q, want %q", state, want)
-			return
-		}
+	if err := within(t, 20*time.Second, "CREATE INDEX", func() error {
+		_, err := observer.Exec("CREATE INDEX i_final ON " + table + " (id)")
+		return err
+	}); err != nil {
+		t.Fatalf("wait for the other transactions: %v", err)
+	}
+	if state := tableState(t, observer, table); state != want {
+		t.Errorf("another session sees %q, want %q", state, want)
 	}
 }
 
@@ -278,7 +283,7 @@ func TestLostInsertIntegration(t *testing.T) {
 					t.Errorf("the INSERT reached the forwarder: %t, %d times, want once", hit, executed)
 				}
 				checkUnknownOutcome(t, err)
-				eventualState(t, observer, table, tc.want)
+				checkFinalState(t, observer, table, tc.want)
 				// The pool goes on with another session.
 				if state := tableState(t, db, table); state != tc.want {
 					t.Errorf("the same pool reads %q, want %q", state, tc.want)
@@ -320,7 +325,7 @@ func TestLostCommitIntegration(t *testing.T) {
 				t.Errorf("the COMMIT reached the forwarder: %t, and %d statements after it, want none", hit, executed)
 			}
 			checkUnknownOutcome(t, err)
-			eventualState(t, observer, table, tc.want)
+			checkFinalState(t, observer, table, tc.want)
 			if state := tableState(t, db, table); state != tc.want {
 				t.Errorf("the same pool reads %q, want %q", state, tc.want)
 			}
@@ -368,7 +373,7 @@ func checkLostTransaction(t *testing.T, db *sql.DB, end func()) {
 		}
 	}
 	fresh := openIntegrationDB(t)
-	eventualState(t, fresh, table, "3:9")
+	checkFinalState(t, fresh, table, "3:9")
 }
 
 // TestConnectionLostInTransactionIntegration ends the network connection inside
@@ -405,19 +410,14 @@ func TestContextEndsWhileServerWorksIntegration(t *testing.T) {
 		}
 		return rows.Err()
 	}
-	ways := map[string]func(ctx context.Context, db *sql.DB) error{
-		"text":      func(ctx context.Context, db *sql.DB) error { return query(ctx, db) },
-		"arguments": func(ctx context.Context, db *sql.DB) error { return query(ctx, db, 0) },
-		"exec": func(ctx context.Context, db *sql.DB) error {
+	ways := map[string]func(ctx context.Context, db *sql.DB, st *sql.Stmt) error{
+		"text":      func(ctx context.Context, db *sql.DB, _ *sql.Stmt) error { return query(ctx, db) },
+		"arguments": func(ctx context.Context, db *sql.DB, _ *sql.Stmt) error { return query(ctx, db, 0) },
+		"exec": func(ctx context.Context, db *sql.DB, _ *sql.Stmt) error {
 			_, err := db.ExecContext(ctx, slow, 0)
 			return err
 		},
-		"prepared": func(ctx context.Context, db *sql.DB) error {
-			st, err := db.Prepare(slow)
-			if err != nil {
-				return err
-			}
-			defer st.Close()
+		"prepared": func(ctx context.Context, _ *sql.DB, st *sql.Stmt) error {
 			rows, err := st.QueryContext(ctx, 0)
 			if err == nil {
 				rows.Close()
@@ -432,9 +432,11 @@ func TestContextEndsWhileServerWorksIntegration(t *testing.T) {
 				t.Parallel()
 				f, db := openThroughForwarder(t)
 				db.SetMaxOpenConns(1)
-				if err := db.Ping(); err != nil {
+				st, err := db.Prepare(slow)
+				if err != nil {
 					t.Fatal(err)
 				}
+				defer st.Close()
 				ctx, stop := context.WithTimeout(context.Background(), 300*time.Millisecond)
 				want := context.DeadlineExceeded
 				if cancel {
@@ -444,7 +446,7 @@ func TestContextEndsWhileServerWorksIntegration(t *testing.T) {
 				}
 				defer stop()
 				start := time.Now()
-				if err := run(ctx, db); !errors.Is(err, want) {
+				if err := run(ctx, db, st); !errors.Is(err, want) {
 					t.Errorf("error %v, want %v", err, want)
 				}
 				if spent := time.Since(start); spent > 2*time.Second {
@@ -482,7 +484,7 @@ func TestContextEndsWhileServerWorksIntegration(t *testing.T) {
 		if err := tx.Commit(); err == nil {
 			t.Error("Commit succeeded on a session that was given up")
 		}
-		eventualState(t, observer, table, "")
+		checkFinalState(t, observer, table, "")
 	})
 }
 
@@ -567,8 +569,16 @@ func TestLiveBrokerRestart(t *testing.T) {
 				mu.Lock()
 				outcome[id] = err
 				for _, e := range []error{err, readErr} {
-					if e != nil {
-						failed[fmt.Sprintf("%T", e)]++
+					if e == nil {
+						continue
+					}
+					failed[fmt.Sprintf("%T", e)]++
+					// Not executed, unknown outcome, or no connection: the
+					// errors that the driver contract names.
+					var operational *OperationalError
+					var network net.Error
+					if !errors.Is(e, driver.ErrBadConn) && !errors.As(e, &operational) && !errors.As(e, &network) && !errors.Is(e, io.EOF) {
+						t.Errorf("unexpected error %v (%T)", e, e)
 					}
 				}
 				if err == nil && restarted.Load() {

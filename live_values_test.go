@@ -75,7 +75,7 @@ func TestRemainingValuesIntegration(t *testing.T) {
 	})
 }
 
-// TestSessionTimeZoneIntegration reads and binds times in a session whose time
+// TestSessionTimeZoneIntegration reads times in a session whose time
 // zone is not UTC. Types with a zone keep the instant; the others are the
 // fields that the server shows in the session, as the driver contract says.
 func TestSessionTimeZoneIntegration(t *testing.T) {
@@ -120,14 +120,18 @@ func TestSessionTimeZoneIntegration(t *testing.T) {
 }
 
 // TestLongValuesIntegration sends and reads strings that need many network
-// reads, as an argument, and as SQL text.
+// reads.
+//
+// Larger values need much memory in the server process of the session, which is
+// then replaced between two requests of a later test ("CAS MEMORY USAGE ... HAS
+// EXCEEDED MAX SIZE" in its log).
 func TestLongValuesIntegration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
 	db := openIntegrationDB(t)
 	table := newOwnedTable(t, db, "long", "k INT PRIMARY KEY, s STRING, b BIT VARYING")
-	for k, size := range []int{16 << 10, 1 << 20, 16 << 20} {
+	for k, size := range []int{16 << 10, 1 << 20, 4 << 20} {
 		text := strings.Repeat("0123456789abcde\n", size/16)
 		if _, err := db.Exec("INSERT INTO "+table+" VALUES (?, ?, ?)", k, text, []byte(text)); err != nil {
 			t.Fatalf("%d bytes: INSERT: %v", size, err)
@@ -140,6 +144,44 @@ func TestLongValuesIntegration(t *testing.T) {
 		}
 		if s != text || string(b) != text || n != size {
 			t.Errorf("%d bytes: read %d and %d bytes, and the server has %d; want the same content", size, len(s), len(b), n)
+		}
+	}
+}
+
+// TestComparisonsWithArgumentsIntegration checks the ways that the API
+// reference gives to compare a CHAR column with a list of arguments, and a FLOAT
+// column with an argument. The plain forms, c IN (?, ?) and f = ?, give other
+// results than the same values written into the SQL: the server does so for a
+// bound value, also with the official JDBC driver.
+func TestComparisonsWithArgumentsIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	db := openIntegrationDB(t)
+	table := newOwnedTable(t, db, "compare", "c CHAR(5), v VARCHAR(5), f FLOAT")
+	if _, err := db.Exec("INSERT INTO " + table + " VALUES ('ab', 'ab', 1.1), ('10', '10', 2.5), ('abcde', 'abcde', 2.5)"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		where string
+		args  []any
+		want  int
+	}{
+		{"c = ?", []any{"ab"}, 1},
+		{"v IN (?, ?)", []any{"ab", "10"}, 2},
+		{"v NOT IN (?, ?)", []any{"ab", "10"}, 1},
+		{"c IN (?, ?)", []any{"ab   ", "10   "}, 2},
+		{"c NOT IN (?, ?)", []any{"ab   ", "10   "}, 1},
+		{"RTRIM(c) IN (?, ?)", []any{"ab", "10"}, 2},
+		{"RTRIM(c) NOT IN (?, ?)", []any{"ab", "10"}, 1},
+		{"c IN (CAST(? AS CHAR(5)), CAST(? AS CHAR(5)))", []any{"ab", "10"}, 2},
+		{"c NOT IN (CAST(? AS CHAR(5)), CAST(? AS CHAR(5)))", []any{"ab", "10"}, 1},
+		{"f = CAST(? AS FLOAT)", []any{1.1}, 1},
+		{"f = ?", []any{float32(1.1)}, 1},
+	} {
+		var got int
+		if err := db.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE "+tc.where, tc.args...).Scan(&got); err != nil || got != tc.want {
+			t.Errorf("%s with %q: %d rows, %v; want %d", tc.where, tc.args, got, err, tc.want)
 		}
 	}
 }

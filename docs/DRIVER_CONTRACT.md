@@ -159,6 +159,11 @@ An error for one value ends that result set, because `database/sql` closes the r
 | `time.Time` | `DATETIME` in UTC, cut to milliseconds | years 1 to 9999 only |
 | `nil` | `NULL` | |
 
+The server compares a bound value by its type, and the result can differ from the same value written into the SQL. Two cases change the rows that match without an error. The official JDBC driver gives the same results. `TestComparisonsWithArgumentsIntegration` checks the forms that work.
+
+- On CUBRID 11.0 and later, a `CHAR(n)` column with a list of two or more bound strings that are shorter than n: `c IN (?, ?)` matches no row, and `c NOT IN (?, ?)` matches every row. `c = ?` works.
+- A `FLOAT` column with a bound `float64`: `f = ?` with 1.1 matches no row, because the stored 1.1 has fewer digits.
+
 Two consequences of the UTC rule need care, and both are observed behavior:
 
 - 28 February 01:02 in Seoul, bound to a `DATE` column, is stored as **27 February**. For a calendar date, pass a string such as `2026-02-28` or a `time.Time` built in UTC.
@@ -186,7 +191,7 @@ A test counts as evidence for a server version only if it ran SQL on that versio
 | Run guard | at least one integration test passed, none skipped | in CI and in the release preflight | blocks |
 | Statements | insert, update, delete, select with bound values; `RowsAffected` equals the rows changed | live: `TestRowsAffectedIntegration` | blocks |
 | Prepared handles | reuse with other values; two open result sets; close while rows are open | live | blocks |
-| Values | every row of section 4 as a round trip, with `NULL`, the smallest and the largest value | live: `TestSmallestAndLargestValuesIntegration`, `TestRemainingValuesIntegration`, `TestJSONValuesIntegration`, `TestSessionTimeZoneIntegration`, and `TestLongValuesIntegration` for values up to 16 MiB. Missing: longer values | blocks for wrong values, warns for a documented error |
+| Values | every row of section 4 as a round trip, with `NULL`, the smallest and the largest value | live: `TestSmallestAndLargestValuesIntegration`, `TestRemainingValuesIntegration`, `TestJSONValuesIntegration`, `TestSessionTimeZoneIntegration`, and `TestLongValuesIntegration` for values up to 4 MiB. Missing: longer values | blocks for wrong values, warns for a documented error |
 | Transactions | rollback hides the rows from a second session; commit shows them; isolation level is restored | live: `TestTransactionEndSeenByAnotherSessionIntegration`, `TestBeginTxIsolationIntegration` | blocks |
 | `CALL` and `EVALUATE` | the value is returned; with autocommit the work is committed, in a transaction a rollback undoes it | live | blocks |
 | Server error in a transaction | the statement fails, earlier work can still be committed or rolled back | live: `TestServerErrorInTransactionIntegration` | blocks |
