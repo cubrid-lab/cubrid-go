@@ -652,3 +652,76 @@ func TestLastInsertIDLookupCanceled(t *testing.T) {
 		})
 	}
 }
+
+// lateContext has a deadline that passes before the context says that it is
+// done. A real context can be in this state for a moment, because its timer and
+// the one of the socket are separate.
+type lateContext struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c lateContext) Deadline() (time.Time, bool) { return c.deadline, true }
+
+// TestDeadlineSeenBySocketFirst lets the socket time out while the context still
+// reports no error. Each call must return context.DeadlineExceeded, on which
+// programs test, and not the error of the socket.
+func TestDeadlineSeenBySocketFirst(t *testing.T) {
+	arg := []driver.NamedValue{{Ordinal: 1, Value: int64(1)}}
+	prepared := func(run func(ctx context.Context, st *stmt) error) func(context.Context, *conn) error {
+		return func(ctx context.Context, c *conn) error {
+			st, err := c.Prepare("UPDATE t SET v = ?")
+			if err != nil {
+				return err
+			}
+			return run(ctx, st.(*stmt))
+		}
+	}
+	for name, tc := range map[string]struct {
+		stall byte
+		run   func(ctx context.Context, c *conn) error
+	}{
+		"Prepare": {FuncPrepare, func(ctx context.Context, c *conn) error {
+			_, err := c.PrepareContext(ctx, "SELECT v FROM t")
+			return err
+		}},
+		"Exec with text": {FuncPrepareAndExecute, func(ctx context.Context, c *conn) error {
+			_, err := c.ExecContext(ctx, "UPDATE t SET v = 1", nil)
+			return err
+		}},
+		"Query with text": {FuncPrepareAndExecute, func(ctx context.Context, c *conn) error {
+			_, err := c.QueryContext(ctx, "SELECT v FROM t", nil)
+			return err
+		}},
+		"Exec with arguments": {FuncExecute, func(ctx context.Context, c *conn) error {
+			_, err := c.ExecContext(ctx, "UPDATE t SET v = ?", arg)
+			return err
+		}},
+		"Query with arguments": {FuncExecute, func(ctx context.Context, c *conn) error {
+			_, err := c.QueryContext(ctx, "SELECT v FROM t WHERE k = ?", arg)
+			return err
+		}},
+		"Exec of a prepared statement": {FuncExecute, prepared(func(ctx context.Context, st *stmt) error {
+			_, err := st.ExecContext(ctx, arg)
+			return err
+		})},
+		"Query of a prepared statement": {FuncExecute, prepared(func(ctx context.Context, st *stmt) error {
+			_, err := st.QueryContext(ctx, arg)
+			return err
+		})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeCAS(t)
+			c := openFakeConn(t, f, 0)
+			stallOn(f, tc.stall, nil)
+			ctx := lateContext{context.Background(), time.Now().Add(100 * time.Millisecond)}
+			err := within(t, 5*time.Second, name, func() error { return tc.run(ctx, c) })
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("error %v, want context.DeadlineExceeded", err)
+			}
+			if c.IsValid() {
+				t.Error("the connection is still valid, but the reply may arrive later")
+			}
+		})
+	}
+}
