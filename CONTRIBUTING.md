@@ -137,11 +137,13 @@ To run all live tests over TLS, set `CUBRID_GO_TEST_DSN` to the same URL. See
 
 Two live tests end processes of the server: `TestLiveCASKilledInTransaction` kills the broker's
 worker processes inside a transaction, and `TestLiveBrokerRestart` restarts the broker while
-goroutines write. They need the Docker container of a disposable server, so they are skipped unless
-you name it, and CI does not run them:
+goroutines write. Only run them against a disposable server. Set the DSN and container name
+for the same server for this command only. Short mode always skips both tests. CI does not
+run these two tests.
 
 ```bash
-export CUBRID_GO_TEST_CONTAINER=<name of the container that CUBRID_GO_TEST_DSN connects to>
+CUBRID_GO_TEST_DSN='cubrid://dba:@localhost:33000/testdb?autocommit=true' \
+CUBRID_GO_TEST_CONTAINER='your-disposable-container' \
 go test -v -count=1 -run 'TestLiveCASKilledInTransaction|TestLiveBrokerRestart' .
 ```
 

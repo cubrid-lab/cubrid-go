@@ -493,6 +493,9 @@ func TestContextEndsWhileServerWorksIntegration(t *testing.T) {
 // see CONTRIBUTING.md. CI does not run them.
 func brokerContainer(t *testing.T) (run func(script string)) {
 	t.Helper()
+	if testing.Short() {
+		t.Skip("skipping broker failure test in short mode")
+	}
 	name := os.Getenv("CUBRID_GO_TEST_CONTAINER")
 	if name == "" {
 		t.Skip("CUBRID_GO_TEST_CONTAINER is not set")
@@ -598,30 +601,35 @@ func TestLiveBrokerRestart(t *testing.T) {
 	stop.Store(true)
 	wg.Wait()
 
-	stored := map[int64]int{}
-	rows, err := openIntegrationDB(t).Query("SELECT id FROM " + table)
+	stored := map[int64][2]int{}
+	rows, err := openIntegrationDB(t).Query("SELECT id, v FROM " + table)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var v int
+		if err := rows.Scan(&id, &v); err != nil {
 			t.Fatal(err)
 		}
-		stored[id]++
+		if _, ok := outcome[id]; !ok || v < 0 || v > 1 {
+			t.Fatalf("unexpected stored row (%d, %d)", id, v)
+		}
+		counts := stored[id]
+		counts[v]++
+		stored[id] = counts
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
 	succeeded := 0
 	for id, err := range outcome {
-		want := 1 + int(id%2)
 		if err == nil {
 			succeeded++
 		}
-		if n := stored[id]; n != want && (err == nil || n != 0) {
-			t.Errorf("write %d with the error %v: %d rows, want %d", id, err, n, want)
+		if !restartWriteMatches(id, stored[id], err) {
+			t.Errorf("write %d with error %v: counts for v=0 and v=1 are %v", id, err, stored[id])
 		}
 	}
 	t.Logf("%d writes, %d succeeded, %d of them after the restart; errors by type: %v", len(outcome), succeeded, after, failed)
@@ -630,5 +638,46 @@ func TestLiveBrokerRestart(t *testing.T) {
 	}
 	if after == 0 {
 		t.Error("no write succeeded after the restart")
+	}
+}
+
+// An even id writes only v=0. An odd id writes v=0 and v=1 atomically.
+// A lost reply allows the entire write to be absent, never a partial write.
+func restartWriteMatches(id int64, rows [2]int, err error) bool {
+	return rows == [2]int{1, int(id % 2)} || (err != nil && rows == [2]int{})
+}
+
+// Never run the Docker command here, even if the short-mode guard regresses.
+func TestBrokerContainerShortMode(t *testing.T) {
+	if !testing.Short() {
+		return
+	}
+	t.Setenv("CUBRID_GO_TEST_CONTAINER", "unused")
+	t.Run("skip before Docker", func(t *testing.T) {
+		brokerContainer(t)
+		t.Fatal("short mode allowed broker failure tests")
+	})
+}
+
+func TestRestartWriteMatches(t *testing.T) {
+	for _, tc := range []struct {
+		id   int64
+		rows [2]int
+		err  error
+		want bool
+	}{
+		{2, [2]int{1, 0}, nil, true},
+		{2, [2]int{0, 1}, nil, false},
+		{1, [2]int{1, 1}, nil, true},
+		{1, [2]int{2, 0}, nil, false},
+		{1, [2]int{0, 2}, io.EOF, false},
+		{1, [2]int{1, 0}, io.EOF, false},
+		{1, [2]int{}, nil, false},
+		{1, [2]int{}, io.EOF, true},
+		{1, [2]int{1, 1}, io.EOF, true},
+	} {
+		if got := restartWriteMatches(tc.id, tc.rows, tc.err); got != tc.want {
+			t.Errorf("write %d, counts %v, error %v: got %v, want %v", tc.id, tc.rows, tc.err, got, tc.want)
+		}
 	}
 }
