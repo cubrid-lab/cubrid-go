@@ -87,6 +87,24 @@ func TestInterpolateArgsSkipsQuestionMarkInQuotedIdentifiers(t *testing.T) {
 			want: "SELECT `a``?b` FROM t WHERE id = 9",
 		},
 		{
+			name: "double-quoted identifier",
+			sql:  `SELECT "a?b", ? FROM t`,
+			args: []driver.Value{int64(7)},
+			want: `SELECT "a?b", 7 FROM t`,
+		},
+		{
+			name: "doubled double quote inside identifier",
+			sql:  `SELECT "a""?b", ? FROM t`,
+			args: []driver.Value{int64(8)},
+			want: `SELECT "a""?b", 8 FROM t`,
+		},
+		{
+			name: "double-quoted identifier with the only question mark",
+			sql:  `SELECT "a?b" FROM t`,
+			args: nil,
+			want: `SELECT "a?b" FROM t`,
+		},
+		{
 			name: "mixed quoted identifiers string and comments",
 			sql:  "SELECT [a?], `b``?`, '?' /* ? */ -- ?\nFROM t WHERE id = ?",
 			args: []driver.Value{int64(10)},
@@ -102,6 +120,24 @@ func TestInterpolateArgsSkipsQuestionMarkInQuotedIdentifiers(t *testing.T) {
 				t.Fatalf("unexpected SQL\nwant: %s\n got: %s", tc.want, got)
 			}
 		})
+	}
+}
+
+func TestInterpolateArgsDoubleQuotedIdentifierArgCount(t *testing.T) {
+	// A question mark inside a double-quoted name is not a marker, so a
+	// missing or extra argument for the real marker is still an error and
+	// no partial SQL comes back.
+	for _, args := range [][]driver.Value{
+		nil,
+		{int64(7), int64(8)},
+	} {
+		got, err := InterpolateArgs(`SELECT "a?b", ? FROM t`, args)
+		if err == nil {
+			t.Fatalf("InterpolateArgs with %d args returned no error, got %q", len(args), got)
+		}
+		if got != "" {
+			t.Fatalf("InterpolateArgs with %d args returned partial SQL %q", len(args), got)
+		}
 	}
 }
 
