@@ -133,6 +133,18 @@ go test -v -count=1 -run TestLiveTLS .
 To run all live tests over TLS, set `CUBRID_GO_TEST_DSN` to the same URL. See
 [TLS](docs/TLS_TRANSPORT.md) for the server's settings.
 
+### Broker Failure Tests
+
+Two live tests end processes of the server: `TestLiveCASKilledInTransaction` kills the broker's
+worker processes inside a transaction, and `TestLiveBrokerRestart` restarts the broker while
+goroutines write. They need the Docker container of a disposable server, so they are skipped unless
+you name it, and CI does not run them:
+
+```bash
+export CUBRID_GO_TEST_CONTAINER=<name of the container that CUBRID_GO_TEST_DSN connects to>
+go test -v -count=1 -run 'TestLiveCASKilledInTransaction|TestLiveBrokerRestart' .
+```
+
 ### Replayed Sessions
 
 `replay_test.go` replays a session that was recorded from a real CUBRID 11.4 server

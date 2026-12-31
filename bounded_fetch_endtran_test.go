@@ -321,7 +321,7 @@ func TestIntegrationRowsNextHonorsQueryContext(t *testing.T) {
 	db := openIntegrationDB(t)
 	tbl := newOwnedTable(t, db, "fetchctx", "id INT PRIMARY KEY")
 	const total = 2000
-	if _, err := db.Exec(fmt.Sprintf("INSERT INTO %s SELECT ROWNUM FROM db_class a, db_class b LIMIT %d", tbl, total)); err != nil {
+	if _, err := db.Exec(fmt.Sprintf("INSERT INTO %s SELECT ROWNUM FROM db_class a, db_class b, db_class c LIMIT %d", tbl, total)); err != nil {
 		t.Fatalf("fill: %v", err)
 	}
 
