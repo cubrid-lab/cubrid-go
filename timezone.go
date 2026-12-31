@@ -68,9 +68,20 @@ func inZone(wall time.Time, zone string) (time.Time, error) {
 		for _, shift := range []time.Duration{-time.Hour, time.Hour, -30 * time.Minute, 30 * time.Minute} {
 			other := t.Add(shift)
 			if got, _ := other.Zone(); got == abbreviation && other.Hour() == wall.Hour() && other.Minute() == wall.Minute() {
-				return other, nil
+				t = other
+				break
 			}
 		}
+	}
+	// When clocks spring forward, a wall-clock time inside the gap does not
+	// exist in the zone; time.Date silently normalizes it to another instant.
+	if t.Year() != wall.Year() || t.Month() != wall.Month() || t.Day() != wall.Day() ||
+		t.Hour() != wall.Hour() || t.Minute() != wall.Minute() ||
+		t.Second() != wall.Second() || t.Nanosecond() != wall.Nanosecond() {
+		return time.Time{}, fmt.Errorf(
+			"nonexistent local wall-clock time %s in time zone %q",
+			wall.Format("2006-01-02 15:04:05.999999999"), zone,
+		)
 	}
 	return t, nil
 }

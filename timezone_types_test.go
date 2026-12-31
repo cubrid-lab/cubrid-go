@@ -1,6 +1,7 @@
 package cubrid
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -58,6 +59,24 @@ func TestTimeZoneTypeNames(t *testing.T) {
 		if got := typeName(code); got != want {
 			t.Errorf("typeName(%d) = %q, want %q", code, got, want)
 		}
+	}
+}
+
+func TestReadCellRejectsNonexistentDSTGapTime(t *testing.T) {
+	// Ensure the zone database is available before asserting gap rejection.
+	if _, err := time.LoadLocation("America/New_York"); err != nil {
+		t.Skipf("zone database unavailable: %v", err)
+	}
+	// In America/New_York, clocks sprang forward from 02:00 EST to 03:00 EDT on 2024-03-10.
+	cell := zonedCell("America/New_York EDT", 2024, 3, 10, 2, 30, 0, 0)
+	reader := newPacketReader(cell)
+	got := readCell(reader, TypeDatetimeTZ, len(cell), 0)
+	u, ok := got.(undecodableValue)
+	if !ok {
+		t.Fatalf("got %T (%v), want undecodableValue for spring-forward gap time", got, got)
+	}
+	if !strings.Contains(string(u), "nonexistent local wall-clock time") {
+		t.Fatalf("unexpected undecodableValue message: %q", string(u))
 	}
 }
 
