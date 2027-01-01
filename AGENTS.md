@@ -115,6 +115,22 @@ existing CI, review, security and release rules.
 - `make vet`
 - `make test-cov`
 
+## Try it on a real CUBRID
+
+Before you change SQL, connections, types or transactions, reproduce the current behavior on a real server. Run the same thing again after the change.
+
+```bash
+docker compose up -d --wait
+docker compose exec -T cubrid csql -u dba testdb -c "SELECT VERSION()"
+```
+
+Use `csql` for the SQL and a short Go program or a focused integration test to reproduce.
+
+- Show the person you work with the command, the CUBRID version and both results, and suggest that they run it themselves.
+- If Docker is not available, say that this was not run. Offline tests do not replace it.
+- Changes to documentation only do not need it.
+- Remove only containers that you started. An existing one may hold the person's data.
+
 ## Human-readable communication (all agents)
 
 Use this rule for text authored or edited by Codex, Claude Code, OpenCode,
