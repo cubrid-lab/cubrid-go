@@ -172,7 +172,18 @@ func isZeroDate(reader *PacketReader, colType int) bool {
 // readValue reads and returns a single typed column value.
 func readValue(reader *PacketReader, colType int, size int) interface{} {
 	if isZeroDate(reader, colType) {
-		reader.take(size)
+		// Consume the fixed wire width so readCell still detects a short
+		// or oversized cell. Zoned values include variable-length text.
+		switch colType {
+		case TypeDate:
+			reader.take(3 * SizeShort)
+		case TypeTimestamp:
+			reader.take(6 * SizeShort)
+		case TypeDatetime:
+			reader.take(SizeDatetime)
+		default:
+			reader.take(size)
+		}
 		return undecodableValue("the zero date 0000-00-00 has no time.Time value; " +
 			"select CAST(column AS VARCHAR), or NULLIF(column, DATE'0000-00-00') to read it as NULL")
 	}
