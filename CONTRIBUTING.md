@@ -40,6 +40,20 @@ mistaking bots for people, or adding mandatory attribution boilerplate.
 
 ---
 
+## Run CUBRID locally
+
+You need Docker with Compose v2 and `make`.
+
+```bash
+make try                             # start CUBRID, wait for it and run a first query
+make csql                            # open CUBRID's SQL shell; ;exit leaves it
+make csql SQL="SELECT VERSION()"     # run one statement
+make docker-down                     # stop it and keep the data
+```
+
+If port 33000 is taken, add `CUBRID_TEST_PORT=33522`, or any free port, to each command.
+The database is `testdb`, the user is `dba` and the password is empty.
+
 ## Development Setup
 
 ### Prerequisites
@@ -99,7 +113,7 @@ go tool cover -func=coverage.out
 
 ```bash
 # Start a CUBRID container
-docker compose up -d
+make try
 
 # Set the connection URL
 export CUBRID_GO_TEST_DSN='cubrid://dba:@localhost:33000/testdb?autocommit=true'
@@ -108,7 +122,7 @@ export CUBRID_GO_TEST_DSN='cubrid://dba:@localhost:33000/testdb?autocommit=true'
 go test -v -run Integration ./...
 
 # Stop the container when done
-docker compose down
+make docker-down
 ```
 
 The live tests connect to `cubrid://dba:@localhost:33000/testdb?autocommit=true` unless the

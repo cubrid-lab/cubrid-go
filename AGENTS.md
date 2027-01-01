@@ -120,17 +120,19 @@ existing CI, review, security and release rules.
 Before you change SQL, connections, types or transactions, reproduce the current behavior on a real server. Run the same thing again after the change.
 
 ```bash
-docker compose up -d --wait
-docker compose exec -T cubrid csql -u dba testdb -c "SELECT VERSION()"
+make try                             # start CUBRID in Docker and wait for it
+make csql SQL="SELECT VERSION()"     # run one statement; without SQL it opens the shell
+make docker-down                     # stop it and keep the data
 ```
 
-Reproduce with a focused integration test or a short Go program, and use `csql` to look at the data. If `CUBRID_GO_TEST_DSN` is set, make sure that it names this server.
+Reproduce with a focused integration test or a short Go program, and use `make csql` to look at the data. If `CUBRID_GO_TEST_DSN` is set, make sure that it names this server.
 
+- If a command fails, for example because port 33000 is taken, stop and report it. Do not test another server instead.
 - Start both runs from the same data: use tables of your own, and recreate them in between.
 - Show the person you work with the command, the CUBRID version and both results, and suggest that they run it themselves.
 - If Docker is not available, say that this was not run. Offline tests do not replace it.
 - Changes to documentation only do not need it.
-- Remove only containers that you started. An existing one may hold the person's data.
+- Do not delete the container or its volumes unless the person asks: they may hold the person's data.
 
 ## Human-readable communication (all agents)
 

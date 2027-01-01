@@ -1,4 +1,4 @@
-.PHONY: test lint fmt vet integration clean check security check-all clean-all doctor
+.PHONY: test lint fmt vet integration clean check security check-all clean-all doctor try csql docker-down
 
 # Run unit tests (short mode, no integration)
 test:
@@ -53,3 +53,24 @@ doctor:
 	@echo "=== Tools ==="
 	@which golangci-lint > /dev/null 2>&1 && echo "✓ golangci-lint" || echo "✗ golangci-lint (optional)"
 	@which govulncheck > /dev/null 2>&1 && echo "✓ govulncheck" || echo "✗ govulncheck (optional: go install golang.org/x/vuln/cmd/govulncheck@latest)"
+
+# Local CUBRID in Docker. CUBRID_TEST_PORT and CUBRID_VERSION choose the port and the image.
+CUBRID_TEST_PORT ?= 33000
+LAB_COMPOSE = CUBRID_TEST_PORT=$(CUBRID_TEST_PORT) docker compose
+CSQL = $(LAB_COMPOSE) exec -T cubrid csql -u dba testdb
+# $(value) passes SQL on as typed; otherwise Make would expand a "$" in the statement.
+export LAB_SQL = $(value SQL)
+
+try: ## Start CUBRID in Docker, wait until it answers and run a first query
+	$(LAB_COMPOSE) up -d --wait
+	@$(CSQL) -c "SELECT VERSION()"
+
+csql: ## Open CUBRID's own SQL shell, or run one statement with SQL="..."
+ifdef SQL
+	@$(CSQL) -c "$$LAB_SQL"
+else
+	@$(LAB_COMPOSE) exec cubrid csql -u dba testdb
+endif
+
+docker-down: ## Stop CUBRID and keep the data
+	$(LAB_COMPOSE) down
