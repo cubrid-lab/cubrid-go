@@ -1,25 +1,33 @@
 # AGENTS.md
 
-## PR review outcomes (common decision rules)
+## Rules that always apply
 
-Apply the same outcome rules to human-authored and AI-assisted PRs. Review the actual diff, linked issue, compatibility, tests, documentation, safety and risks on the **current head commit**.
+This is the short form. The guides in the next section have the full rules, and they win if the two differ.
 
-- **`APPROVE`** when the reviewed code has no substantive blocking finding. An optional improvement may be suggested in the approval; do not leave a clean external PR at `COMMENT` solely because of non-blocking polish. Re-evaluate if the head changes.
-- **`REQUEST_CHANGES`** for a concrete must-fix correctness, regression, test, compatibility, security, safety or policy finding. Point to the affected code and an observable failure/acceptance condition; re-review after a fix.
-- **`COMMENT`** for a question, preliminary/undecided review, or a non-decisional note. For a PR authored by the same GitHub account, GitHub self-approval is unavailable: record review findings honestly instead of manufacturing an independent approval.
-- **Approval is not CI or workflow authorization.** A code review may be approved before CI finishes, but `action_required`, pending, failed, stale, skipped required checks or a workflow awaiting an external-contributor run authorization are **not** passing CI. The workflow-run authorization is separate from a PR `APPROVE`.
-- **Merge only after all applicable gates.** Check required statuses on the final head, unresolved threads, repository-specific integration/security/independent-review requirements, protected paths and the maintainer's explicit merge decision. AI/bot output is advisory, never human approval or executed-test evidence. An approval never waives a release/publishing gate, permits admin bypass of failing checks, or authorizes automatic merging of security/workflow changes.
+- Make one focused change. Before you start, check current `main`, the issue, its assignee and open pull requests. Do not take over claimed work.
+- An existing `good first issue` is for people, including people who direct an AI agent. An agent that works on its own must not claim, comment on, label, implement or close one.
+- An agent that works on its own starts only on an issue that a maintainer explicitly authorized for it.
+- In work that a maintainer directs, a new public interface, runtime dependency or supported version needs a recorded maintainer decision before you implement it. People outside the project may propose one in a pull request without asking first.
+- Merge only when a maintainer tells you to. Never merge a release pull request, push a tag, publish, or change a version by hand.
+- Library code, public APIs, CI and publish workflows, and release notes need an independent review before a merge.
+- Do not weaken CI, security checks or branch protection, and do not skip a test to hide a failure.
+- Never report a test, review or approval that did not happen. Say what you did not run, and what an AI agent did.
+- Answer every review comment before a merge, including comments from bots.
+- Pull request titles are `type: description` or `type(scope): description`, without an issue number or a final period.
+- Write issues, pull requests and comments in plain English for a reader who does not know the work. Explain internal names and numbers.
+- Report a vulnerability privately, as [SECURITY.md](SECURITY.md) says, never in a public issue or pull request.
 
-This section standardizes review **outcomes**, not branch protection, required reviewer counts, contributor reservations, release cadence or project-specific safety gates.
+## Guides to open for your task
 
-## Organization PR review standard
+Your tool loads this file but not the guides. Open the guide before you do that kind of work; its rules are as binding as the ones here.
 
-This repository follows the CUBRID Lab [PR review standard](https://github.com/cubrid-lab/.github/blob/main/docs/PR_REVIEW_STANDARD.md): check the automated review results (CodeRabbit, Greptile and, where enabled, CodeQL) and reply to every review comment, including late ones, before merging; get an independent (agent or human) review for library code, public API, CI/publish workflows and release notes; the author does not approve their own PR. AI and bot findings stay advisory, but each one still gets a reply. The other review rules in this file apply in addition; where one of them asks for less, the standard applies.
-
-## Issue and pull request guidance (cubrid-go)
-
-See [the local contributor guide](CONTRIBUTING.md). Issues use a simple type-only title (`feat: ...`, `bug: ...`, `docs: ...`) without required module names. Describe the problem or goal, relevant evidence, and a verifiable outcome; keep implementation details provisional. Triage owns validity, duplicates, scope, priority and size. Pull requests and commits use the existing Conventional Commits/CI requirements and document actual changes and checks. The squash-merged PR title drives the Release Please version bump and `CHANGELOG.md`, so do not edit `CHANGELOG.md` in a PR; see [the release process](docs/RELEASE_PROCESS.md). Do not include internal agent instructions or personal comments in public issue prose.
-
+| When you | Read first |
+|---|---|
+| Open, change, review or merge a pull request | [Pull request guide](docs/agents/pull-requests.md) |
+| File, check, triage or label an issue | [Issue guide](docs/agents/issues.md) |
+| Need another CUBRID version or a clean database | [Verification guide](docs/agents/verification.md) |
+| Write issue, pull request, review or documentation text, or code comments | [Writing guide](docs/agents/writing.md) |
+| Work without a person directing each step | [Autonomous work guide](docs/agents/autonomous-work.md) |
 
 ## Purpose
 `cubrid-go` provides a pure Go CUBRID driver and related ecosystem integrations.
@@ -55,60 +63,6 @@ Read the [repository ADR index](docs/adr/README.md) before proposing changes to 
 
 Before changing CAS protocol framing, database/sql connection/transaction lifetime, Go result conversion, errors, cancellations or release claims, review [the repository-specific engineering invariants](docs/ENGINEERING_INVARIANTS.md). These rules are grounded in the Go `database/sql` driver API and its own CAS responsibilities, and verifiable CUBRID behavior. Distinguish mock tests, live CUBRID execution and independent differential evidence; never claim a check ran without its actual CI result. For an unrelated docs-only change, the checklist is advisory and does not mandate unnecessary database jobs. Existing repository review and merge requirements remain authoritative.
 
-## Development Workflow (cubrid-lab org standard)
-
-Use **one review policy** for human-authored contributions and all coding
-tools (OpenCode, Codex, Claude Code, ChatGPT, Copilot, and others).
-No Oracle pre/post review or particular AI reviewer is required by tool.
-
-1. **Implement:** scope a focused change, add relevant tests, and update
-   affected documentation in the same PR (or explain why docs are unaffected).
-2. **GitHub CI:** required GitHub Actions checks on the final PR head are
-   authoritative. Run applicable language-specific lint, tests, documentation,
-   integration and security checks. Local runs are encouraged, not a separate
-   prerequisite for merging.
-3. **Review:** check correctness, risk, tests, security and maintainability.
-   Oracle, Copilot and `agent-review` are optional **advisory** evidence.
-4. **Merge:** address or disposition findings, verify required checks, and
-   have the responsible maintainer decide on merge. Security-sensitive
-   CI permissions, authentication and publishing changes require an
-   independent maintainer's assessment.
-
-Preserve existing branch protections, CI gates, integration tests, releases
-and protected security paths. No automatic approval follows from green CI or
-AI summaries.
-
-## Bounded autonomous contribution pilot
-
-Human-only and human-directed AI-assisted contributions follow the normal
-unclaimed-issue path without additional approval, required AI tooling or a
-tool-specific review. Externally or maintainer-operated autonomous agents
-may participate in an opt-in local pilot only when the maintainer explicitly
-authorizes a specific non-reserved issue and scope, identifies the accountable
-human operator, and records the actual implementer in GitHub Assignees.
-Check comments, owners and open PRs before starting; do not take over claimed
-work. `good first issue` is exclusively for human-led contributors, including
-those directing AI assistance. Autonomous agents must never claim, comment on, edit, assign, relabel, close,
-implement, submit PRs for, or otherwise take over or bypass these issues;
-there are no exceptions, even with issue-specific maintainer authorization.
-
-Choose non-reserved documentation or a focused offline regression task (including
-protocol framing/fuzz work only if it is a focused offline regression), with
-observable acceptance criteria and non-goals. Stop if scope,
-ownership, evidence, permission or safety becomes uncertain. Preserve
-database/sql compatibility and the connection, CAS, TLS, transaction and
-retry invariants; no privileged workflow, merge or release is authorized
-by this pilot. Use existing Go checks, focused tests and applicable real
-CUBRID integration; mocks and offline tests do not prove server behavior.
-Record the commands run, observed results, skipped or failed checks and
-residual risks. Record and review an actual pilot outcome before widening
-participation.
-
-Describe material agent involvement and human verification truthfully, and
-retain verified contributor credits. No new mandatory reviewer or tool is
-introduced. Agents do not substitute for a required human approval or
-existing CI, review, security and release rules.
-
 ## Validation
 - `go test ./...`
 - `(cd dialector && go vet ./... && go test ./...)` (the GORM dialector is a separate module that `./...` does not include)
@@ -129,117 +83,54 @@ Reproduce with a focused integration test or a short Go program, and use `make c
 - If a command fails, for example because port 33000 is taken, stop and report it. Do not test another server instead.
 - Start both runs from the same data: use tables of your own, and recreate them in between. Check first which tables your run drops or rewrites, because the database may already hold the person's tables.
 - Show the person you work with the command, the CUBRID version and both results, and suggest that they run it themselves.
+- While the server is running, also try the cases next to your change: NULL, empty and Korean values, the smallest and largest values, and a second run on the same connection. For a problem outside your task, follow "Report problems you find along the way" below.
 - If Docker is not available, say that this was not run. Offline tests do not replace it.
 - Changes to documentation only do not need it.
 - When both runs are done, `make docker-down` stops CUBRID and keeps the data. If CUBRID was already running before you started, leave it running. Do not delete the Docker volumes unless the person asks: the data may be theirs.
 
-## Human-readable communication (all agents)
+## Report problems you find along the way
 
-Use this rule for text authored or edited by Codex, Claude Code, OpenCode,
-ChatGPT, Copilot, or any other agent. It applies to issues, PRs, reviews,
-comments, checklists, status updates, commit summaries, release notes,
-documentation, presentations, and other maintainer-facing writing.
+When you find a problem outside your current task, do not fix it in the same pull request, and do not leave it only in the chat. Reproduce it on a real CUBRID, then file an issue in the repository whose code or documentation must change.
 
-- Write for a reader unfamiliar with the underlying script, storyboard,
-  automation run, or agent plan. Name the actual project, component,
-  action, evidence, and location in ordinary, clear language.
-- Never use unexplained internal identifiers as reader-facing labels or
-  checklist instructions (for example, `H1, P1, C1, K1, F2` or `A1/B1/R1/R2`).
-  Do not substitute `P1`/`P2` for repository priority labels.
-- When an internal identifier is necessary for accurate cross-reference,
-  **describe the subject first**, then add the identifier in context:
-  `package introduction (0:20; storyboard shot 1)`. Use descriptive
-  names and timestamps, section titles, or paths wherever practical.
-- Use natural, actionable wording. Prefer `Listen to the full narration and
-  verify the pronunciation of each project name` to `Maintainer full listen`.
-  Avoid compressed task fragments, unexplained acronyms, and generated
-  process/status jargon.
-- Keep legitimate technical identifiers unchanged in code, tests, structured
-  data, logs, specifications, and exact evidence references. Issue numbers,
-  filenames, command names, APIs, error codes, and hashes are not prohibited.
-  Do not break machine-readable references to improve prose.
-- Before publishing, reread the text as a first-time maintainer. It should
-  state what happened or needs to happen, why, and where without requiring a
-  separate lookup table. Edit an existing editable comment to correct unclear
-  wording rather than adding redundant follow-up comments.
+1. **Ask once, before the first issue.** Ask the person you work with whether you may file the problems you find in this task as issues from their account. A yes covers the whole task. If they already asked you to file issues, do not ask again.
+2. **Reproduce it on a real server.** Use the commands in "Try it on a real CUBRID", and run the reproduction twice, each time from fresh tables of your own.
+3. **Search for duplicates.** Look at open and closed issues and pull requests, including merged ones. If it is already open, show the person that link instead. If a fixed problem is back, file a new issue that links the old one.
+4. **File it and show the link.** Use the fields of the bug report form: a minimal reproduction, the expected and actual results, and the CUBRID, Go and cubrid-go versions you used. Say that an AI agent found it and that it was reproduced on a real server.
 
-These are local writing expectations, not a new CI check, reviewer approval,
-or merge gate. Keep existing repository-specific technical and safety rules.
+Show a draft instead of filing when the person has not said yes, when you could not run CUBRID, or when the two runs differ. Mark what you did not run as "not verified". If nobody can answer, put the draft in your final report.
 
-### Explanations in code, tests and reviews
+- Worth an issue: a bug, documentation that does not match the real behavior, or something that works differently on a supported CUBRID version. Style preferences, guesses and general refactoring ideas are not.
+- When the cause is in CUBRID itself or in another project outside cubrid-lab, show the person a draft instead of filing it. Those projects have their own process.
+- File at most three issues per task, the ones that affect users most. List the others in your final report.
+- Never put a vulnerability in a public issue, including a server crash or a way around a safety check; follow [SECURITY.md](SECURITY.md).
+- Leave out passwords, connection details, and private code or data.
 
-Source comments, test names and test comments, examples, PR descriptions and
-review replies follow
-the local explanation rule below:
-say what happens, why it matters and the constraint involved, in plain
-English, before any issue number or scenario code. Identifiers are fine for
-traceability once explained; keep machine-readable names (test names used for
-discovery, fixtures, error codes, paths) unchanged, and revise only text a
-reader would find unclear.
+## Verify before you claim
 
-In this driver, a comment on CAS protocol framing, reconnects or session and
-handle ownership should state the behavior and the invariant it protects (for
-example, that a handle from an earlier session must never be sent) before
-citing an issue.
+"Reproduced", "fixed" and "works" need output from a real CUBRID in the current task. Reading the code or passing offline tests is not enough for a claim about database behavior.
 
-The safety, build, test and release rules in this repository are authoritative.
+### Check an issue
 
-## Repository ownership in issues, PRs, and design documents
+Someone other than the finder should do this: another person, or an agent in a new session.
 
-This repository owns **the Go database/sql CAS driver**. Author issue and PR titles, summaries, ADR context, acceptance criteria, and release decisions from **cubrid-go**'s actual code, public contract and evidence. For changes affecting Go database/sql/driver interfaces, physical CAS sessions, Go module imports, context cancellation, and real CUBRID tests, cite local files/tests, expected behavior and actual verification. Do not use another repository's failures, ADRs, issue tracker or language-specific tooling as a governing authority or as the motivation in a title. Do not copy issue/PR templates from an unrelated package. GORM integrations are external consumers; coordinate through a documented Go module/API contract without adopting another repository's design or release plan.
+1. **Use only what the issue says.** Run its reproduction on fresh tables. If you need a step that is not written there, note it.
+2. **Find where it goes wrong.** Run the same SQL with `make csql`. If the result is wrong there too, look at the server or the SQL itself. If it is right, look at how the driver sends the values or reads the reply. First check that the test and `make csql` use the same server and database: `make csql` ignores settings such as `CUBRID_GO_TEST_DSN`.
+3. **Check what is expected.** Compare with this repository's documentation and with a supported CUBRID version. A documented limit is not a bug.
+4. **Give one result:** reproduced, not reproduced, or not enough information, with the evidence below. Comment on the issue only if the person agreed. For an existing `good first issue`, give the result to the person instead.
 
-Cross-repository links are appropriate only for a **verified dependency/API compatibility boundary**, independently executed semantic comparison (such as official JDBC), or an explicitly identified coordination requirement. Label such references as context, not as this repository's acceptance proof, and keep tracking and release decisions local. During PR review, check issue title/body, PR title/body, ADRs, AGENTS/CONTRIBUTING, and user-facing release notes for misplaced external project references before merge.
+A maintainer decides what happens next. Do not close, relabel or prioritize the issue because of your result.
 
-## Issue difficulty (separate from size)
+### Check a fix
 
-Alongside the existing priority and size review, maintainers and authorized
-triagers apply **one difficulty label only when the evidence supports it**:
+- Show that the new test fails without the fix and passes with it. Run both.
+- Write the value, commit, and read it back on a new connection.
+- Cause the error once, then show that the same connection still works after a rollback.
+- Run the cases next to the change again, not only the one from the issue.
 
-- `difficulty: beginner`: basic repository skills and clear, bounded checks.
-- `difficulty: intermediate`: project-specific implementation or focused
-  integration and failure-case validation.
-- `difficulty: advanced`: specialist protocol, concurrency, data integrity,
-  security, compatibility or architecture knowledge and correctness risk.
+### Evidence
 
-Consult the affected current default-branch source, issue evidence, acceptance
-criteria, dependencies and overlapping PRs; do not infer difficulty from size,
-priority, the title or keywords. If evidence is insufficient, leave difficulty
-unset and record why. Re-fetch the saved labels and verify the difficulty or
-the recorded reason it remains unset; remove the intake label only after
-overall triage is complete. Do not change unrelated labels, priority, size,
-ownership or triage status solely to classify difficulty.
+Give the commit, the exact commands, the output of `SELECT VERSION()`, the package versions, and the output of both runs. Copy the output as it is. You may cut it with `...`, and you must remove passwords and private data. For anything that you did not run, write "not verified" and why.
 
-Autonomous agents must never relabel existing newcomer-reserved issues; only
-human maintainers may classify them without changing the reservation. Difficulty
-does not authorize implementation, workflow execution, merging or release.
-See the [shared difficulty rubric](https://github.com/cubrid-lab/.github/blob/main/docs/ISSUE_DIFFICULTY.md)
-for examples. Existing repository-specific review and validation rules remain
-unchanged.
+### A separate server for checking
 
-## Issue triage lifecycle
-
-New issues in this repository begin with `status: needs triage`. Issue
-templates attach the label and the `issues: opened` workflow covers external
-submissions. GitHub Actions creating issues with `GITHUB_TOKEN` must attach
-the label at creation because their own events may not retrigger the workflow.
-
-1. Review the problem, evidence/unknowns, duplicate issues and open PRs,
-   owning repository, type, scope/non-goals, acceptance and prerequisites.
-2. Compare **every open issue in this repository**, including paginated
-   results. Judge impact, urgency, known risks and blocked versus executable
-   work; do not simply sort by issue age or PR creation time.
-3. Set one `priority: critical/high/medium/low` and one existing
-   `size: XS/S/M/L/XL`. Split overlarge independent work, preserving
-   contributor ownership and existing issue acceptance criteria.
-4. Re-fetch GitHub labels and verify type, priority, size, scope and duplicate
-   disposition. Remove `status: needs triage` only after this manual review;
-   retain it while evidence or decisions are pending. If a "Mark new issues
-   for triage" run exists or is still pending for the issue (Actions tab),
-   wait for it to finish first: that run adds the label when the issue opens,
-   so a removal made before it ends would be undone and the reviewed issue
-   would return to the triage queue. If no run will be scheduled, for example
-   for an issue created with `GITHUB_TOKEN`, remove the label once the manual
-   review is complete.
-
-No bot chooses priority or auto-completes triage. Existing security, checks
-and release safeguards remain authoritative; do not create new PR gates.
+For another CUBRID version or a clean database, follow the [verification guide](docs/agents/verification.md). Never open existing data with another CUBRID version, and delete only a server that you started for the check.
