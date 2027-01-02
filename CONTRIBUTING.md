@@ -53,6 +53,21 @@ mistaking bots for people, or adding mandatory attribution boilerplate.
 
 ---
 
+## Run CUBRID locally
+
+You need Docker with Compose v2 and `make`.
+
+```bash
+make try                             # start CUBRID, wait for it and run a first query
+make csql                            # open CUBRID's SQL shell; ;exit leaves it
+make csql SQL="SELECT VERSION()"     # run one statement
+make docker-down                     # stop it and keep the data
+```
+
+If port 33000 is taken, add `CUBRID_TEST_PORT=33522`, or any free port, to each command.
+Tests and examples that connect to this server need the same port in their own setting.
+The database is `testdb`, the user is `dba` and the password is empty.
+
 ## Development Setup
 
 ### Prerequisites
@@ -112,7 +127,7 @@ go tool cover -func=coverage.out
 
 ```bash
 # Start a CUBRID container
-docker compose up -d
+make try
 
 # Set the connection URL
 export CUBRID_GO_TEST_DSN='cubrid://dba:@localhost:33000/testdb?autocommit=true'
@@ -121,7 +136,7 @@ export CUBRID_GO_TEST_DSN='cubrid://dba:@localhost:33000/testdb?autocommit=true'
 go test -v -run Integration ./...
 
 # Stop the container when done
-docker compose down
+make docker-down
 ```
 
 The live tests connect to `cubrid://dba:@localhost:33000/testdb?autocommit=true` unless the
@@ -145,6 +160,20 @@ go test -v -count=1 -run TestLiveTLS .
 
 To run all live tests over TLS, set `CUBRID_GO_TEST_DSN` to the same URL. See
 [TLS](docs/TLS_TRANSPORT.md) for the server's settings.
+
+### Broker Failure Tests
+
+Two live tests end processes of the server: `TestLiveCASKilledInTransaction` kills the broker's
+worker processes inside a transaction, and `TestLiveBrokerRestart` restarts the broker while
+goroutines write. Only run them against a disposable server. Set the DSN and container name
+for the same server for this command only. Short mode always skips both tests. CI does not
+run these two tests.
+
+```bash
+CUBRID_GO_TEST_DSN='cubrid://dba:@localhost:33000/testdb?autocommit=true' \
+CUBRID_GO_TEST_CONTAINER='your-disposable-container' \
+go test -v -count=1 -run 'TestLiveCASKilledInTransaction|TestLiveBrokerRestart' .
+```
 
 ### Replayed Sessions
 
@@ -239,7 +268,7 @@ Use the same decision labels for every PR, whether human-authored or AI-assisted
 - **`COMMENT`** when asking a question or when a review is not yet decisive. The author cannot approve their own PR; never imply an AI review is an independent human approval.
 - Code approval and GitHub Actions **run approval** are separate. `action_required`, pending, failed or stale required CI checks do not permit merge, even if a code review is approved. Confirm final-head CI, resolved blocking findings, applicable independent/security/integration requirements and the maintainer's merge decision before merging.
 
-See [AGENTS.md — PR review outcomes](AGENTS.md#pr-review-outcomes-common-decision-rules). Existing repository-specific branch, release, security and required-review safeguards continue to apply.
+See [Pull request guide — PR review outcomes](docs/agents/pull-requests.md#pr-review-outcomes-common-decision-rules). Existing repository-specific branch, release, security and required-review safeguards continue to apply.
 
 This repository also follows the CUBRID Lab [PR review standard](https://github.com/cubrid-lab/.github/blob/main/docs/PR_REVIEW_STANDARD.md): check automated review results and reply to every review comment before merging, get an independent review for library code, public API, CI/publish workflows and release notes, and never approve your own PR. Where another rule in this guide asks for less, the standard applies.
 
@@ -369,7 +398,7 @@ transactions and retry semantics. No API, workflow privilege, merge or
 release authority follows from pilot participation. Review actual outcomes
 before expanding the pilot. Disclose material agent involvement and scope
 of human verification in the PR; no specific AI tool or reviewer is required.
-See [AGENTS.md](AGENTS.md#bounded-autonomous-contribution-pilot).
+See [AGENTS.md](docs/agents/autonomous-work.md#bounded-autonomous-contribution-pilot).
 
 ## Reporting Issues
 
@@ -391,6 +420,32 @@ Open a [GitHub Discussion](https://github.com/cubrid-lab/cubrid-go/discussions)
 or file an [issue](https://github.com/cubrid-lab/cubrid-go/issues).
 
 
+## Issue difficulty (separate from size)
+
+Alongside the existing priority and size review, maintainers and authorized
+triagers apply **one difficulty label only when the evidence supports it**:
+
+- `difficulty: beginner`: basic repository skills and clear, bounded checks.
+- `difficulty: intermediate`: project-specific implementation or focused
+  integration and failure-case validation.
+- `difficulty: advanced`: specialist protocol, concurrency, data integrity,
+  security, compatibility or architecture knowledge and correctness risk.
+
+Consult the affected current default-branch source, issue evidence, acceptance
+criteria, dependencies and overlapping PRs; do not infer difficulty from size,
+priority, the title or keywords. If evidence is insufficient, leave difficulty
+unset and record why. Re-fetch the saved labels and verify the difficulty or
+the recorded reason it remains unset; remove the intake label only after
+overall triage is complete. Do not change unrelated labels, priority, size,
+ownership or triage status solely to classify difficulty.
+
+Autonomous agents must never relabel existing newcomer-reserved issues; only
+human maintainers may classify them without changing the reservation. Difficulty
+does not authorize implementation, workflow execution, merging or release.
+See the [shared difficulty rubric](https://github.com/cubrid-lab/.github/blob/main/docs/ISSUE_DIFFICULTY.md)
+for examples. Existing repository-specific review and validation rules remain
+unchanged.
+
 ## Issue handoff and development progress
 
 Use the issue and PR's actual state as evidence. Classification, authorization,
@@ -400,7 +455,7 @@ implementation, review and completion are **different decisions**:
    Check evidence or reproduction, duplicate open/closed issues and overlapping
    PRs, repository scope, type, priority, size, dependencies, and verifiable
    acceptance criteria. A maintainer removes the intake label only after
-   confirming the saved GitHub metadata. Do not infer priority, size, or triage
+   confirming the saved GitHub metadata. Do not infer priority, size, difficulty, or triage
    completion automatically from the title or an AI suggestion.
 2. **Ready:** Triage completion alone does not authorize development. Record
    the Ready decision in the issue only when the intended outcome and non-goals are bounded, blockers
@@ -437,6 +492,6 @@ issue records the blocker, responsible party, and unblock condition in a
 comment. **Done** is the issue's Closed state with the recorded validated
 outcome or explained disposition, not merely the existence of a merged PR.
 Do not configure or depend on GitHub Projects/boards. Priority measures impact,
-and size estimates effort; neither represents work-in-progress.
+size estimates effort, and difficulty describes required expertise and correctness risk; none represents work-in-progress.
 This guidance introduces no new automated merge gate and does not supersede
 this repository's design, testing, security, or release requirements.
