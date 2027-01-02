@@ -38,8 +38,11 @@ func tagOrKeyType(field *schema.Field, seen []*schema.Field, db *gorm.DB) (tag, 
 			return ownTagType(field), ""
 		}
 	}
-	keys := referredKeys(field)
-	for _, key := range keys {
+	keys, active := referredKeysWithMigration(field)
+	var ignoredGenerated string
+	var hasActive bool
+	for i, key := range keys {
+		hasActive = hasActive || active[i]
 		keyTag, keyGenerated := tagOrKeyType(key, append(seen, field), db)
 		if key.AutoIncrement {
 			if custom := customGeneratedKeyType(key, db); custom != "" {
@@ -54,16 +57,24 @@ func tagOrKeyType(field *schema.Field, seen []*schema.Field, db *gorm.DB) (tag, 
 		if keyTag != "" {
 			return typeOnly(keyTag), ""
 		}
-		// Remember the first generated fallback, but keep looking for an
-		// explicit tag: the tag must win even if a later relation supplies it.
-		if generated == "" {
-			generated = keyGenerated
-			if generated == "" && key.AutoIncrement {
-				generated = autoIncrementType(key)
+		// Keep the first fallback within each group. A relation that does
+		// not migrate its constraint must not override a migrated relation.
+		// Keep looking for an explicit tag, which still has precedence.
+		fallback := &ignoredGenerated
+		if active[i] {
+			fallback = &generated
+		}
+		if *fallback == "" {
+			*fallback = keyGenerated
+			if *fallback == "" && key.AutoIncrement {
+				*fallback = autoIncrementType(key)
 			}
 		}
 	}
 	if len(keys) > 0 {
+		if !hasActive {
+			generated = ignoredGenerated
+		}
 		return "", generated
 	}
 	return ownTagType(field), ""
@@ -120,8 +131,16 @@ var typeTokenPattern = regexp.MustCompile(
 // fixed order. GORM does not note a polymorphic relation at the foreign key;
 // there, ownTagType finds the type that GORM copied.
 func referredKeys(field *schema.Field) []*schema.Field {
+	keys, _ := referredKeysWithMigration(field)
+	return keys
+}
+
+// referredKeysWithMigration also records which associations are eligible to
+// produce a migrated foreign-key constraint. An ignored association still
+// supplies type metadata when there are no active associations.
+func referredKeysWithMigration(field *schema.Field) ([]*schema.Field, []bool) {
 	if field.Schema == nil {
-		return nil
+		return nil, nil
 	}
 	relationships := &field.Schema.Relationships
 	relationships.Mux.RLock()
@@ -132,6 +151,7 @@ func referredKeys(field *schema.Field) []*schema.Field {
 	}
 	sort.Strings(names)
 	var keys []*schema.Field
+	var active []bool
 	for _, name := range names {
 		rel := relationships.Relations[name]
 		for _, ref := range rel.References {
@@ -141,10 +161,12 @@ func referredKeys(field *schema.Field) []*schema.Field {
 				rel.Schema == field.Schema && !ref.OwnPrimaryKey && ref.ForeignKey.DBName == field.DBName
 			if foreign && ref.PrimaryKey != nil && ref.PrimaryKey != field {
 				keys = append(keys, ref.PrimaryKey)
+				active = append(active, rel.Field == nil ||
+					(!rel.Field.IgnoreMigration && rel.Field.TagSettings["CONSTRAINT"] != "-"))
 			}
 		}
 	}
-	return keys
+	return keys, active
 }
 
 // ownTagType returns the type tag of the field, or the one that GORM copied to
