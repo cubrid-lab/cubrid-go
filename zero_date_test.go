@@ -2,10 +2,32 @@ package cubrid
 
 import (
 	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestReadCellZeroDateWrongSize(t *testing.T) {
+	for _, c := range []struct {
+		colType int
+		size    int
+	}{
+		{TypeDate, 5},
+		{TypeDate, 7},
+		{TypeTimestamp, 11},
+		{TypeTimestamp, 13},
+		{TypeDatetime, 6}, // Only the year, month and day.
+		{TypeDatetime, 13},
+		{TypeDatetime, 15},
+	} {
+		reader := newPacketReader(make([]byte, c.size))
+		got := readCell(reader, c.colType, c.size, 0)
+		if !errors.Is(reader.err, errMalformedReply) {
+			t.Errorf("%s with %d bytes: got %v, err %v; want errMalformedReply", typeName(c.colType), c.size, got, reader.err)
+		}
+	}
+}
 
 func TestReadCellRejectsZeroDate(t *testing.T) {
 	for _, c := range []struct {
