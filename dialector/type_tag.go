@@ -2,20 +2,22 @@ package dialector
 
 import (
 	"fmt"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/migrator"
 	"gorm.io/gorm/schema"
 )
 
 // taggedType returns the SQL type from a field's tag or the key it refers to.
 // It also recognizes the base type of an untagged auto-increment key. It is ""
 // if the field should use default type mapping.
-func taggedType(field *schema.Field) string {
-	sqlType, generated := tagOrKeyType(field, nil)
+func taggedType(field *schema.Field, db *gorm.DB) string {
+	sqlType, generated := tagOrKeyType(field, nil, db)
 	if sqlType == "" {
 		sqlType = generated
 	}
@@ -30,7 +32,7 @@ func taggedType(field *schema.Field) string {
 // foreign key, but not in every case: not when the tag has AUTO_INCREMENT, and
 // not always when the key is a foreign key itself. seen holds the fields that
 // were looked at on the way here.
-func tagOrKeyType(field *schema.Field, seen []*schema.Field) (tag, generated string) {
+func tagOrKeyType(field *schema.Field, seen []*schema.Field, db *gorm.DB) (tag, generated string) {
 	for _, earlier := range seen {
 		if earlier == field {
 			return ownTagType(field), ""
@@ -38,7 +40,17 @@ func tagOrKeyType(field *schema.Field, seen []*schema.Field) (tag, generated str
 	}
 	keys := referredKeys(field)
 	for _, key := range keys {
-		keyTag, keyGenerated := tagOrKeyType(key, append(seen, field))
+		keyTag, keyGenerated := tagOrKeyType(key, append(seen, field), db)
+		if key.AutoIncrement {
+			if custom := customGeneratedKeyType(key, db); custom != "" {
+				// GORM checks the hook before mapping a key, even if it has a tag.
+				if keyTag != "" {
+					keyTag = custom
+				} else {
+					keyGenerated = custom
+				}
+			}
+		}
 		if keyTag != "" {
 			return typeOnly(keyTag), ""
 		}
@@ -55,6 +67,18 @@ func tagOrKeyType(field *schema.Field, seen []*schema.Field) (tag, generated str
 		return "", generated
 	}
 	return ownTagType(field), ""
+}
+
+// customGeneratedKeyType mirrors GORM's type hook for a referenced generated key.
+// Use the migration session and the key, not the foreign field.
+func customGeneratedKeyType(key *schema.Field, db *gorm.DB) string {
+	if db == nil || key.IndirectFieldType == nil {
+		return ""
+	}
+	if dataTyper, ok := reflect.New(key.IndirectFieldType).Interface().(migrator.GormDataTypeInterface); ok {
+		return typeOnly(dataTyper.GormDBDataType(db, key))
+	}
+	return ""
 }
 
 // typeOnly returns the type from a type tag without what follows it, such as NOT

@@ -135,7 +135,11 @@ func (d *Dialector) Explain(sql string, vars ...interface{}) string {
 
 // DataTypeOf maps a GORM schema field to a CUBRID SQL data type.
 func (d *Dialector) DataTypeOf(field *schema.Field) string {
-	if tagged := taggedType(field); tagged != "" {
+	return d.dataTypeOf(field, nil)
+}
+
+func (d *Dialector) dataTypeOf(field *schema.Field, db *gorm.DB) string {
+	if tagged := taggedType(field, db); tagged != "" {
 		return tagged
 	}
 
@@ -210,10 +214,21 @@ func (d *Dialector) Migrator(db *gorm.DB) gorm.Migrator {
 	return &Migrator{
 		Migrator: migrator.Migrator{Config: migrator.Config{
 			DB:                          db,
-			Dialector:                   d,
+			Dialector:                   &migrationDialector{Dialector: d, db: db},
 			CreateIndexAfterCreateTable: true,
 		}},
 	}
+}
+
+// migrationDialector carries the current GORM migration context to type mapping.
+// The shared Dialector itself must not store a session or transaction.
+type migrationDialector struct {
+	*Dialector
+	db *gorm.DB
+}
+
+func (d *migrationDialector) DataTypeOf(field *schema.Field) string {
+	return d.Dialector.dataTypeOf(field, d.db)
 }
 
 // Migrator wraps the generic GORM migrator with CUBRID-specific overrides.

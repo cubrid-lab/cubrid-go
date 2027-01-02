@@ -163,6 +163,9 @@ const (
 // version of the server does not change.
 func (m *Migrator) namesArePerOwner() (bool, error) {
 	d, ok := m.Dialector.(*Dialector)
+	if md, migrating := m.Dialector.(*migrationDialector); migrating {
+		d, ok = md.Dialector, true
+	}
 	if ok {
 		if owners := atomic.LoadInt32(&d.owners); owners != ownersUnknown {
 			return owners == ownersPerSchema, nil
