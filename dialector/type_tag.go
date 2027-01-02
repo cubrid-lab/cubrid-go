@@ -11,11 +11,14 @@ import (
 	"gorm.io/gorm/schema"
 )
 
-// taggedType returns the SQL type that a `type` tag asks for: the tag of the
-// field or, for a foreign key, that of the key it refers to. It is "" if no tag
-// names a type.
+// taggedType returns the SQL type from a field's tag or the key it refers to.
+// It also recognizes the base type of an untagged auto-increment key. It is ""
+// if the field should use default type mapping.
 func taggedType(field *schema.Field) string {
-	sqlType := tagOrKeyType(field, nil)
+	sqlType, generated := tagOrKeyType(field, nil)
+	if sqlType == "" {
+		sqlType = generated
+	}
 	if sqlType != "" && field.AutoIncrement && !strings.Contains(strings.ToUpper(sqlType), "AUTO_INCREMENT") {
 		sqlType += " AUTO_INCREMENT"
 	}
@@ -27,22 +30,31 @@ func taggedType(field *schema.Field) string {
 // foreign key, but not in every case: not when the tag has AUTO_INCREMENT, and
 // not always when the key is a foreign key itself. seen holds the fields that
 // were looked at on the way here.
-func tagOrKeyType(field *schema.Field, seen []*schema.Field) string {
+func tagOrKeyType(field *schema.Field, seen []*schema.Field) (tag, generated string) {
 	for _, earlier := range seen {
 		if earlier == field {
-			return ownTagType(field)
+			return ownTagType(field), ""
 		}
 	}
 	keys := referredKeys(field)
 	for _, key := range keys {
-		if sqlType := tagOrKeyType(key, append(seen, field)); sqlType != "" {
-			return typeOnly(sqlType)
+		keyTag, keyGenerated := tagOrKeyType(key, append(seen, field))
+		if keyTag != "" {
+			return typeOnly(keyTag), ""
+		}
+		// Remember the first generated fallback, but keep looking for an
+		// explicit tag: the tag must win even if a later relation supplies it.
+		if generated == "" {
+			generated = keyGenerated
+			if generated == "" && key.AutoIncrement {
+				generated = autoIncrementType(key)
+			}
 		}
 	}
 	if len(keys) > 0 {
-		return ""
+		return "", generated
 	}
-	return ownTagType(field)
+	return ownTagType(field), ""
 }
 
 // typeOnly returns the type from a type tag without what follows it, such as NOT

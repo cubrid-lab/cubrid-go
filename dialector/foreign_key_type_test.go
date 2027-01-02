@@ -258,3 +258,104 @@ func TestForeignKeyGetsOnlyTheTypeFromTheTag(t *testing.T) {
 		}
 	}
 }
+
+type uint32GeneratedParent struct {
+	ID uint32 `gorm:"primaryKey;autoIncrement"`
+}
+
+type uint32GeneratedChild struct {
+	ID        int64
+	ParentID  uint32
+	Parent    uint32GeneratedParent
+	Unrelated uint32
+}
+
+func TestForeignKeyMatchesUntaggedUint32GeneratedKey(t *testing.T) {
+	pool := &recordingPool{}
+	db := openPool(t, pool, gorm.Config{})
+	parse := func(model interface{}) *schema.Schema {
+		t.Helper()
+		stmt := &gorm.Statement{DB: db}
+		if err := stmt.Parse(model); err != nil {
+			t.Fatal(err)
+		}
+		return stmt.Schema
+	}
+	parent, child := parse(&uint32GeneratedParent{}), parse(&uint32GeneratedChild{})
+	d := &Dialector{}
+	parentType, childType := d.DataTypeOf(parent.FieldsByName["ID"]), d.DataTypeOf(child.FieldsByName["ParentID"])
+	t.Logf("parent key = %s; child foreign key = %s", parentType, childType)
+	if parentType != "INTEGER AUTO_INCREMENT" {
+		t.Errorf("parent key = %q, want INTEGER AUTO_INCREMENT", parentType)
+	}
+	if childType != "INTEGER" {
+		t.Errorf("child foreign key = %q, want INTEGER", childType)
+	}
+	if got := d.DataTypeOf(child.FieldsByName["Unrelated"]); got != "BIGINT" {
+		t.Errorf("unrelated uint32 = %q, want BIGINT", got)
+	}
+	if err := db.Migrator().CreateTable(&uint32GeneratedParent{}, &uint32GeneratedChild{}); err != nil {
+		t.Fatal(err)
+	}
+	sql := strings.Join(pool.sent, "\n")
+	for _, want := range []string{`"id" INTEGER AUTO_INCREMENT`, `"parent_id" INTEGER,`, `"unrelated" BIGINT`, `FOREIGN KEY ("parent_id") REFERENCES`} {
+		if !strings.Contains(sql, want) {
+			t.Errorf("DDL missing %s:\n%s", want, sql)
+		}
+	}
+}
+
+func TestForeignKeyGeneratedFallbackKeepsTaggedKeyPrecedence(t *testing.T) {
+	type taggedParent struct {
+		ID uint32 `gorm:"type:BIGINT;primaryKey;autoIncrement"`
+	}
+	type sharedChild struct {
+		ID         int64
+		KeyID      uint32
+		AGenerated uint32GeneratedParent `gorm:"foreignKey:KeyID;references:ID;-:migration"`
+		ZTagged    taggedParent          `gorm:"foreignKey:KeyID;references:ID"`
+	}
+	parsed := parseModel(t, &sharedChild{})
+	field := parsed.FieldsByName["KeyID"]
+	keys := referredKeys(field)
+	if len(keys) != 2 || !keys[0].AutoIncrement || ownTagType(keys[0]) != "" || ownTagType(keys[1]) != "BIGINT" {
+		t.Fatalf("unexpected references: %+v", keys)
+	}
+	if got := (&Dialector{}).DataTypeOf(field); got != "BIGINT" {
+		t.Errorf("tagged key must take precedence over generated fallback: got %q, want BIGINT", got)
+	}
+}
+
+type generatedWidthParent[T int16 | uint8 | uint64] struct {
+	ID T `gorm:"primaryKey;autoIncrement"`
+}
+
+type generatedWidthChild[T int16 | uint8 | uint64] struct {
+	ID       int64
+	ParentID T
+	Parent   generatedWidthParent[T] `gorm:"foreignKey:ParentID;references:ID"`
+}
+
+func TestForeignKeyGeneratedWidths(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		parent, child interface{}
+		base          string
+	}{
+		{"int16", &generatedWidthParent[int16]{}, &generatedWidthChild[int16]{}, "INTEGER"},
+		{"uint8", &generatedWidthParent[uint8]{}, &generatedWidthChild[uint8]{}, "INTEGER"},
+		{"uint64", &generatedWidthParent[uint64]{}, &generatedWidthChild[uint64]{}, "BIGINT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &Dialector{}
+			parent := parseModel(t, tc.parent).FieldsByName["ID"]
+			child := parseModel(t, tc.child).FieldsByName["ParentID"]
+			if got := d.DataTypeOf(parent); got != tc.base+" AUTO_INCREMENT" {
+				t.Errorf("parent type = %q", got)
+			}
+			if got := d.DataTypeOf(child); got != tc.base {
+				t.Errorf("foreign key type = %q, want %s", got, tc.base)
+			}
+		})
+	}
+}

@@ -142,10 +142,7 @@ func (d *Dialector) DataTypeOf(field *schema.Field) string {
 	// AUTO_INCREMENT fields must use INTEGER or BIGINT.
 	// We append AUTO_INCREMENT directly so FullDataTypeOf includes it in the DDL.
 	if field.AutoIncrement {
-		if field.Size > 32 {
-			return "BIGINT AUTO_INCREMENT"
-		}
-		return "INTEGER AUTO_INCREMENT"
+		return autoIncrementType(field) + " AUTO_INCREMENT"
 	}
 
 	switch field.DataType {
@@ -198,6 +195,14 @@ func (d *Dialector) DataTypeOf(field *schema.Field) string {
 		// such as uuid.
 		return "VARCHAR(256)"
 	}
+}
+
+// autoIncrementType is the base type of an untagged generated column.
+func autoIncrementType(field *schema.Field) string {
+	if field.Size > 32 {
+		return "BIGINT"
+	}
+	return "INTEGER"
 }
 
 // Migrator returns a CUBRID-specific migrator.
