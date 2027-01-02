@@ -85,12 +85,36 @@ func customGeneratedKeyType(key *schema.Field, db *gorm.DB) string {
 // NULL, UNIQUE, DEFAULT or COMMENT. These say something about the key, but not
 // about the foreign keys that refer to it.
 func typeOnly(tag string) string {
-	return strings.TrimSpace(afterType.ReplaceAllString(tag, "$1"))
+	depth, end := 0, 0
+	for _, loc := range typeTokenPattern.FindAllStringIndex(tag, -1) {
+		token := tag[loc[0]:loc[1]]
+		if strings.HasPrefix(token, "/*") || strings.HasPrefix(token, "--") || strings.HasPrefix(token, "//") {
+			continue
+		}
+		if depth == 0 {
+			switch strings.ToUpper(token) {
+			case "AUTO_INCREMENT", "AUTOINCREMENT", "NOT", "NULL", "UNIQUE", "PRIMARY", "FOREIGN", "REFERENCES", "CONSTRAINT", "CHECK", "DEFAULT", "SHARED", "COMMENT", "ON":
+				return strings.TrimSpace(tag[:end])
+			}
+		}
+		if token == "(" {
+			depth++
+		} else if token == ")" && depth > 0 {
+			depth--
+		}
+		end = loc[1]
+	}
+	return strings.TrimSpace(tag[:end])
 }
 
-// afterType splits a type tag at the first word that cannot be part of a type.
-// Words inside quotes, as in ENUM('NOT NULL'), do not count.
-var afterType = regexp.MustCompile(`(?is)^((?:'[^']*'|[^'])*?)\b(?:AUTO_INCREMENT|NOT|NULL|UNIQUE|PRIMARY|FOREIGN|REFERENCES|CONSTRAINT|CHECK|DEFAULT|SHARED|COMMENT|ON)\b.*$`)
+// Recognize the same default SQL quote, comment and word boundaries as the
+// driver's statement scanner. In particular, # and non-ASCII bytes can be
+// part of an identifier, and quoted identifiers need not use double quotes.
+// The type's parenthesized arguments are not column modifiers.
+var typeTokenPattern = regexp.MustCompile(
+	`(?s)'(?:''|[^'])*(?:'|$)|"(?:""|[^"])*(?:"|$)|` +
+		"`(?:``|[^`])*(?:`|$)|" +
+		`\[[^\]]*(?:\]|$)|/\*.*?(?:\*/|$)|(?:--|//)[^\r\n]*|[A-Za-z0-9_#\x{80}-\x{10FFFF}]+|[^\s]`)
 
 // referredKeys returns the keys that field refers to as a foreign key, in a
 // fixed order. GORM does not note a polymorphic relation at the foreign key;
