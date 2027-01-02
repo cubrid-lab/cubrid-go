@@ -378,3 +378,22 @@ func TestParseDSN_RejectsNegativeTimeouts(t *testing.T) {
 		}
 	}
 }
+func TestParseDSN_AddressVariants(t *testing.T) {
+	tests := []struct {
+		name, dsn, host, database, user, password string
+		port int
+	}{
+		{name: "IPv6 host with explicit port", dsn: "cubrid://dba:p%40ss@[2001:db8::1]:33123/app", host: "2001:db8::1", port: 33123, database: "app", user: "dba", password: "p@ss"},
+		{name: "IPv6 host uses default port", dsn: "cubrid://dba@[2001:db8::2]/app", host: "2001:db8::2", port: 33000, database: "app", user: "dba"},
+		{name: "encoded database and credentials", dsn: "cubrid://user:p%2Fss@db.example/app%2Farchive", host: "db.example", port: 33000, database: "app/archive", user: "user", password: "p/ss"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := parseDSN(tt.dsn)
+			if err != nil { t.Fatalf("parseDSN(%q) error = %v", tt.dsn, err) }
+			if cfg.host != tt.host || cfg.port != tt.port || cfg.database != tt.database || cfg.user != tt.user || cfg.password != tt.password {
+				t.Fatalf("parseDSN(%q) = host=%q port=%d database=%q user=%q password=%q", tt.dsn, cfg.host, cfg.port, cfg.database, cfg.user, cfg.password)
+			}
+		})
+	}
+}
