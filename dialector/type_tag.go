@@ -2,20 +2,25 @@ package dialector
 
 import (
 	"fmt"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/migrator"
 	"gorm.io/gorm/schema"
 )
 
-// taggedType returns the SQL type that a `type` tag asks for: the tag of the
-// field or, for a foreign key, that of the key it refers to. It is "" if no tag
-// names a type.
-func taggedType(field *schema.Field) string {
-	sqlType := tagOrKeyType(field, nil)
+// taggedType returns the SQL type from a field's tag or the key it refers to.
+// It also recognizes the base type of an untagged auto-increment key. It is ""
+// if the field should use default type mapping.
+func taggedType(field *schema.Field, db *gorm.DB) string {
+	sqlType, generated := tagOrKeyType(field, nil, db)
+	if sqlType == "" {
+		sqlType = generated
+	}
 	if sqlType != "" && field.AutoIncrement && !strings.Contains(strings.ToUpper(sqlType), "AUTO_INCREMENT") {
 		sqlType += " AUTO_INCREMENT"
 	}
@@ -27,41 +32,115 @@ func taggedType(field *schema.Field) string {
 // foreign key, but not in every case: not when the tag has AUTO_INCREMENT, and
 // not always when the key is a foreign key itself. seen holds the fields that
 // were looked at on the way here.
-func tagOrKeyType(field *schema.Field, seen []*schema.Field) string {
+func tagOrKeyType(field *schema.Field, seen []*schema.Field, db *gorm.DB) (tag, generated string) {
 	for _, earlier := range seen {
 		if earlier == field {
-			return ownTagType(field)
+			return ownTagType(field), ""
 		}
 	}
-	keys := referredKeys(field)
-	for _, key := range keys {
-		if sqlType := tagOrKeyType(key, append(seen, field)); sqlType != "" {
-			return typeOnly(sqlType)
+	keys, active := referredKeysWithMigration(field)
+	var ignoredGenerated string
+	var hasActive bool
+	for i, key := range keys {
+		hasActive = hasActive || active[i]
+		keyTag, keyGenerated := tagOrKeyType(key, append(seen, field), db)
+		if key.AutoIncrement {
+			if custom := customGeneratedKeyType(key, db); custom != "" {
+				// GORM checks the hook before mapping a key, even if it has a tag.
+				if keyTag != "" {
+					keyTag = custom
+				} else {
+					keyGenerated = custom
+				}
+			}
+		}
+		if keyTag != "" {
+			return typeOnly(keyTag), ""
+		}
+		// Keep the first fallback within each group. A relation that does
+		// not migrate its constraint must not override a migrated relation.
+		// Keep looking for an explicit tag, which still has precedence.
+		fallback := &ignoredGenerated
+		if active[i] {
+			fallback = &generated
+		}
+		if *fallback == "" {
+			*fallback = keyGenerated
+			if *fallback == "" && key.AutoIncrement {
+				*fallback = autoIncrementType(key)
+			}
 		}
 	}
 	if len(keys) > 0 {
+		if !hasActive {
+			generated = ignoredGenerated
+		}
+		return "", generated
+	}
+	return ownTagType(field), ""
+}
+
+// customGeneratedKeyType mirrors GORM's type hook for a referenced generated key.
+// Use the migration session and the key, not the foreign field.
+func customGeneratedKeyType(key *schema.Field, db *gorm.DB) string {
+	if db == nil || key.IndirectFieldType == nil {
 		return ""
 	}
-	return ownTagType(field)
+	if dataTyper, ok := reflect.New(key.IndirectFieldType).Interface().(migrator.GormDataTypeInterface); ok {
+		return typeOnly(dataTyper.GormDBDataType(db, key))
+	}
+	return ""
 }
 
 // typeOnly returns the type from a type tag without what follows it, such as NOT
 // NULL, UNIQUE, DEFAULT or COMMENT. These say something about the key, but not
 // about the foreign keys that refer to it.
 func typeOnly(tag string) string {
-	return strings.TrimSpace(afterType.ReplaceAllString(tag, "$1"))
+	depth, end := 0, 0
+	for _, loc := range typeTokenPattern.FindAllStringIndex(tag, -1) {
+		token := tag[loc[0]:loc[1]]
+		if strings.HasPrefix(token, "/*") || strings.HasPrefix(token, "--") || strings.HasPrefix(token, "//") {
+			continue
+		}
+		if depth == 0 {
+			switch strings.ToUpper(token) {
+			case "AUTO_INCREMENT", "AUTOINCREMENT", "NOT", "NULL", "UNIQUE", "PRIMARY", "FOREIGN", "REFERENCES", "CONSTRAINT", "CHECK", "DEFAULT", "SHARED", "COMMENT", "ON":
+				return strings.TrimSpace(tag[:end])
+			}
+		}
+		if token == "(" {
+			depth++
+		} else if token == ")" && depth > 0 {
+			depth--
+		}
+		end = loc[1]
+	}
+	return strings.TrimSpace(tag[:end])
 }
 
-// afterType splits a type tag at the first word that cannot be part of a type.
-// Words inside quotes, as in ENUM('NOT NULL'), do not count.
-var afterType = regexp.MustCompile(`(?is)^((?:'[^']*'|[^'])*?)\b(?:AUTO_INCREMENT|NOT|NULL|UNIQUE|PRIMARY|FOREIGN|REFERENCES|CONSTRAINT|CHECK|DEFAULT|SHARED|COMMENT|ON)\b.*$`)
+// Recognize the same default SQL quote, comment and word boundaries as the
+// driver's statement scanner. In particular, # and non-ASCII bytes can be
+// part of an identifier, and quoted identifiers need not use double quotes.
+// The type's parenthesized arguments are not column modifiers.
+var typeTokenPattern = regexp.MustCompile(
+	`(?s)'(?:''|[^'])*(?:'|$)|"(?:""|[^"])*(?:"|$)|` +
+		"`(?:``|[^`])*(?:`|$)|" +
+		`\[[^\]]*(?:\]|$)|/\*.*?(?:\*/|$)|(?:--|//)[^\r\n]*|[A-Za-z0-9_#\x{80}-\x{10FFFF}]+|[^\s]`)
 
 // referredKeys returns the keys that field refers to as a foreign key, in a
 // fixed order. GORM does not note a polymorphic relation at the foreign key;
 // there, ownTagType finds the type that GORM copied.
 func referredKeys(field *schema.Field) []*schema.Field {
+	keys, _ := referredKeysWithMigration(field)
+	return keys
+}
+
+// referredKeysWithMigration also records which associations are eligible to
+// produce a migrated foreign-key constraint. An ignored association still
+// supplies type metadata when there are no active associations.
+func referredKeysWithMigration(field *schema.Field) ([]*schema.Field, []bool) {
 	if field.Schema == nil {
-		return nil
+		return nil, nil
 	}
 	relationships := &field.Schema.Relationships
 	relationships.Mux.RLock()
@@ -72,6 +151,7 @@ func referredKeys(field *schema.Field) []*schema.Field {
 	}
 	sort.Strings(names)
 	var keys []*schema.Field
+	var active []bool
 	for _, name := range names {
 		rel := relationships.Relations[name]
 		for _, ref := range rel.References {
@@ -81,10 +161,12 @@ func referredKeys(field *schema.Field) []*schema.Field {
 				rel.Schema == field.Schema && !ref.OwnPrimaryKey && ref.ForeignKey.DBName == field.DBName
 			if foreign && ref.PrimaryKey != nil && ref.PrimaryKey != field {
 				keys = append(keys, ref.PrimaryKey)
+				active = append(active, rel.Field == nil ||
+					(!rel.Field.IgnoreMigration && rel.Field.TagSettings["CONSTRAINT"] != "-"))
 			}
 		}
 	}
-	return keys
+	return keys, active
 }
 
 // ownTagType returns the type tag of the field, or the one that GORM copied to

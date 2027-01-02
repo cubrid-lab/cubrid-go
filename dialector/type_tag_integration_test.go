@@ -319,3 +319,49 @@ func TestAutoMigrateRollbackIntegration(t *testing.T) {
 		t.Errorf("rows %d, error %v, want 0", rows, err)
 	}
 }
+
+func TestForeignKeyToUntaggedUint32GeneratedKeyIntegration(t *testing.T) {
+	db := openLive(t)
+	dropLiveTables(t, db, &uint32GeneratedChild{}, &uint32GeneratedParent{})
+	if err := db.AutoMigrate(&uint32GeneratedParent{}, &uint32GeneratedChild{}); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+	if got, want := liveColumns(t, db, &uint32GeneratedParent{}), "id INTEGER"; got != want {
+		t.Errorf("parent columns %s, want %s", got, want)
+	}
+	if got, want := liveColumns(t, db, &uint32GeneratedChild{}), "id BIGINT, parent_id INTEGER, unrelated BIGINT"; got != want {
+		t.Errorf("child columns %s, want %s", got, want)
+	}
+	parent := &uint32GeneratedParent{}
+	if err := db.Create(parent).Error; err != nil {
+		t.Fatal(err)
+	}
+	if parent.ID == 0 {
+		t.Fatal("parent ID was not generated")
+	}
+	child := &uint32GeneratedChild{ParentID: parent.ID, Unrelated: 1 << 31}
+	if err := db.Create(child).Error; err != nil {
+		t.Fatal(err)
+	}
+	var read uint32GeneratedChild
+	if err := db.First(&read, child.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if read.ParentID != parent.ID || read.Unrelated != child.Unrelated {
+		t.Errorf("read child %+v, want %+v", read, child)
+	}
+	if err := db.AutoMigrate(&uint32GeneratedParent{}, &uint32GeneratedChild{}); err != nil {
+		t.Fatalf("repeat AutoMigrate: %v", err)
+	}
+	var after uint32GeneratedChild
+	if err := db.First(&after, child.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if after.ParentID != read.ParentID || after.Unrelated != read.Unrelated {
+		t.Errorf("repeat AutoMigrate changed child: before %+v, after %+v", read, after)
+	}
+	var violation *cubrid.IntegrityError
+	if err := db.Create(&uint32GeneratedChild{ParentID: parent.ID + 1}).Error; !errors.As(err, &violation) {
+		t.Errorf("child of a missing parent: %v, want an IntegrityError", err)
+	}
+}
